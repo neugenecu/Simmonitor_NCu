@@ -1,0 +1,3460 @@
+<roblox version="4">
+  <Item class="Lighting" referent="0">
+    <Properties>
+      <string name="Name">Lighting</string>
+      <float name="Brightness">2.4</float>
+      <float name="ClockTime">15.2</float>
+    </Properties>
+  </Item>
+  <Item class="Players" referent="1">
+    <Properties>
+      <string name="Name">Players</string>
+      <bool name="CharacterAutoLoads">false</bool>
+      <float name="RespawnTime">2</float>
+    </Properties>
+  </Item>
+  <Item class="ReplicatedStorage" referent="2">
+    <Properties>
+      <string name="Name">ReplicatedStorage</string>
+    </Properties>
+    <Item class="Folder" referent="3">
+      <Properties>
+        <string name="Name">KaijuDash</string>
+      </Properties>
+      <Item class="ModuleScript" referent="4">
+        <Properties>
+          <string name="Name">Config</string>
+          <string name="Source"><![CDATA[--!strict
+-- Kaiju Dash: Run Home!
+-- Every tuning number for the game lives here. Tweak freely.
+
+local Config = {}
+
+Config.GAME_NAME = "KAIJU DASH: RUN HOME!"
+
+-- The whole course is a side-scroller: players run toward +X and are locked to Z = LANE_Z.
+Config.LANE_Z = 0
+
+-- Player movement (a bit floatier and faster than default Roblox, for platformer feel)
+Config.WALK_SPEED = 24
+Config.JUMP_POWER = 62 -- with GRAVITY 160: ~12 studs high, ~18 studs long at full speed
+Config.GRAVITY = 160
+Config.JUMP_CUT_MULTIPLIER = 0.5 -- releasing jump early cuts upward speed (short hops)
+Config.RESPAWN_TIME = 2
+
+-- Camera
+Config.CAMERA_DISTANCE = 52
+Config.CAMERA_HEIGHT = 10 -- camera sits this far above the player...
+Config.CAMERA_FOCUS_HEIGHT = 6 -- ...and looks at this point above them (leaves room to see the kaiju)
+Config.CAMERA_FOV = 55
+Config.CAMERA_LOOK_AHEAD = 7
+
+-- The kaiju
+Config.KAIJU_SCALE = 1.1
+Config.KAIJU_Z = -24 -- it stomps along the street behind the lane
+Config.KAIJU_GROUND_Y = -1
+Config.KAIJU_START_GAP = 70 -- studs between its jaws and you when you (re)spawn
+Config.KAIJU_GRACE_TIME = 3 -- seconds of head start
+Config.KAIJU_BASE_SPEED = 13
+Config.KAIJU_MAX_SPEED = 19.5
+Config.KAIJU_ACCEL = 0.1 -- speed gained per second of chasing
+Config.KAIJU_CATCHUP_GAP = 85 -- get further ahead than this and...
+Config.KAIJU_CATCHUP_SPEED = 30 -- ...it sprints to close the gap
+Config.KAIJU_CATCH_GAP = 4 -- jaws this close = caught
+Config.KAIJU_DANGER_GAP = 30 -- screen starts glowing red below this
+Config.KAIJU_STOP_BEFORE_HOME = 45 -- it never walks closer than this to your house
+
+-- Atomic-ish fire breath
+Config.FIREBALL_MIN_INTERVAL = 6
+Config.FIREBALL_MAX_INTERVAL = 10
+Config.FIREBALL_WINDUP = 1.1 -- back plates glow this long before it fires
+Config.FIREBALL_SPEED = 55
+Config.FIREBALL_HIT_RADIUS = 3.2
+Config.FIREBALL_SLOW_SPEED = 11
+Config.FIREBALL_SLOW_TIME = 1.6
+
+-- Course objects
+Config.SPRING_POWER = 105
+Config.STOMP_BOUNCE = 48
+Config.SPEED_BOOST_SPEED = 34
+Config.SPEED_BOOST_TIME = 6
+Config.FALLING_PLATFORM_DELAY = 0.6
+
+-- Optional sounds. Paste any audio asset id you own or that is public, e.g. "rbxassetid://123456".
+-- Left empty, the game simply plays no sound for that event.
+Config.SOUNDS = {
+	Roar = "",
+	Stomp = "",
+	Fireball = "",
+	Coin = "",
+	Jump = "",
+	Spring = "",
+	Win = "",
+	Music = "",
+}
+
+-- Save best times between sessions (needs a published game with Studio API access turned on)
+Config.USE_DATASTORE = true
+Config.DATASTORE_NAME = "KaijuDashBestTimes_v1"
+
+return Config
+]]></string>
+        </Properties>
+      </Item>
+    </Item>
+  </Item>
+  <Item class="ServerScriptService" referent="5">
+    <Properties>
+      <string name="Name">ServerScriptService</string>
+    </Properties>
+    <Item class="Folder" referent="6">
+      <Properties>
+        <string name="Name">KaijuDashServer</string>
+      </Properties>
+      <Item class="Script" referent="7">
+        <Properties>
+          <string name="Name">GameServer</string>
+          <token name="RunContext">0</token>
+          <string name="Source"><![CDATA[-- GameServer
+-- Builds the level, spawns players at their checkpoint, counts coins, and decides who made it home.
+-- The kaiju itself runs on each player's own client (every player gets a personal kaiju chasing them),
+-- which keeps the chase smooth even with lag.
+
+local CollectionService = game:GetService("CollectionService")
+local DataStoreService = game:GetService("DataStoreService")
+local Lighting = game:GetService("Lighting")
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
+
+-- We spawn characters ourselves so they always appear at their own checkpoint.
+Players.CharacterAutoLoads = false
+
+local Shared = ReplicatedStorage:WaitForChild("KaijuDash")
+local Config = require(Shared:WaitForChild("Config"))
+local LevelBuilder = require(script.Parent:WaitForChild("LevelBuilder"))
+
+--------------------------------------------------------------------------------
+-- World setup
+--------------------------------------------------------------------------------
+
+Workspace.Gravity = Config.GRAVITY
+
+-- If this was pasted into the default Baseplate template, clear the template's floor and spawn.
+for _, name in { "Baseplate", "SpawnLocation" } do
+	local leftover = Workspace:FindFirstChild(name)
+	if leftover and leftover:IsA("BasePart") then
+		leftover:Destroy()
+	end
+end
+
+Lighting.ClockTime = 15.2
+Lighting.Brightness = 2.4
+Lighting.Ambient = Color3.fromRGB(95, 95, 110)
+Lighting.OutdoorAmbient = Color3.fromRGB(150, 150, 165)
+Lighting.GlobalShadows = true
+if not Lighting:FindFirstChildOfClass("Atmosphere") then
+	local atmosphere = Instance.new("Atmosphere")
+	atmosphere.Density = 0.2
+	atmosphere.Offset = 0.05
+	atmosphere.Color = Color3.fromRGB(205, 220, 240)
+	atmosphere.Decay = Color3.fromRGB(130, 150, 180)
+	atmosphere.Glare = 0.15
+	atmosphere.Haze = 1
+	atmosphere.Parent = Lighting
+end
+if not Lighting:FindFirstChild("KaijuDashColor") then
+	local cc = Instance.new("ColorCorrectionEffect")
+	cc.Name = "KaijuDashColor"
+	cc.Saturation = 0.18
+	cc.Contrast = 0.06
+	cc.Parent = Lighting
+end
+
+local level = LevelBuilder.build()
+
+--------------------------------------------------------------------------------
+-- Remotes
+--------------------------------------------------------------------------------
+
+local remotes = Instance.new("Folder")
+remotes.Name = "KaijuDashRemotes"
+local function newRemote(name: string): RemoteEvent
+	local r = Instance.new("RemoteEvent")
+	r.Name = name
+	r.Parent = remotes
+	return r
+end
+local RunEvent = newRemote("RunEvent") -- server -> client: "Checkpoint", "Win", "RunReset", "Announce"
+local RequestDeath = newRemote("RequestDeath") -- client -> server: caught by the kaiju, spikes, lava...
+local Collected = newRemote("Collected") -- client -> server: ("Coin" | "Block", id)
+local RequestRestart = newRemote("RequestRestart") -- client -> server: start a fresh run
+remotes.Parent = ReplicatedStorage
+
+--------------------------------------------------------------------------------
+-- Lookups for coins / blocks so the server can sanity-check pickups
+--------------------------------------------------------------------------------
+
+local coinsById: { [number]: BasePart } = {}
+for _, coin in CollectionService:GetTagged("Coin") do
+	coinsById[coin:GetAttribute("CoinId")] = coin
+end
+local blocksById: { [number]: BasePart } = {}
+for i, block in CollectionService:GetTagged("MysteryBlock") do
+	block:SetAttribute("BlockId", i)
+	blocksById[i] = block
+end
+
+--------------------------------------------------------------------------------
+-- Player state
+--------------------------------------------------------------------------------
+
+type RunState = {
+	checkpoint: number,
+	runStart: number,
+	coins: { [number]: boolean },
+	blocks: { [number]: boolean },
+	runCoins: number,
+	deaths: number,
+	won: boolean,
+	bestTime: number?,
+}
+
+local states: { [Player]: RunState } = {}
+
+local bestStore: OrderedDataStore? = nil
+if Config.USE_DATASTORE then
+	local ok, store = pcall(function()
+		return DataStoreService:GetOrderedDataStore(Config.DATASTORE_NAME)
+	end)
+	if ok then
+		bestStore = store
+	end
+end
+
+local function formatTime(seconds: number): string
+	local minutes = math.floor(seconds / 60)
+	return string.format("%d:%05.2f", minutes, seconds - minutes * 60)
+end
+
+local function getStat(player: Player, name: string): ValueBase?
+	local stats = player:FindFirstChild("leaderstats")
+	return stats and stats:FindFirstChild(name) :: ValueBase?
+end
+
+local function setBestDisplay(player: Player, best: number?)
+	local stat = getStat(player, "Best") :: StringValue?
+	if stat then
+		stat.Value = best and formatTime(best) or "--"
+	end
+end
+
+local function spawnPlayer(player: Player)
+	local state = states[player]
+	if not state or not player.Parent then
+		return
+	end
+	local spawn = level.checkpoints[state.checkpoint] or level.checkpoints[1]
+	player.RespawnLocation = spawn
+	player:SetAttribute("Checkpoint", state.checkpoint)
+	player:SetAttribute("CheckpointX", spawn.Position.X)
+	player:LoadCharacter()
+end
+
+local function onCharacterAdded(player: Player, character: Model)
+	local humanoid = character:WaitForChild("Humanoid") :: Humanoid
+	humanoid.UseJumpPower = true
+	humanoid.JumpPower = Config.JUMP_POWER
+	humanoid.WalkSpeed = Config.WALK_SPEED
+
+	humanoid.Died:Connect(function()
+		local state = states[player]
+		if state then
+			state.deaths += 1
+		end
+		task.delay(Config.RESPAWN_TIME, function()
+			if player.Parent and player.Character == character then
+				spawnPlayer(player)
+			end
+		end)
+	end)
+end
+
+local function startRun(player: Player)
+	local state = states[player]
+	if not state then
+		return
+	end
+	state.checkpoint = 1
+	state.runStart = Workspace:GetServerTimeNow()
+	state.coins = {}
+	state.blocks = {}
+	state.runCoins = 0
+	state.deaths = 0
+	state.won = false
+	player:SetAttribute("RunStart", state.runStart)
+	player:SetAttribute("Won", false)
+	RunEvent:FireClient(player, "RunReset")
+	spawnPlayer(player)
+end
+
+local function loadBest(player: Player)
+	if not bestStore then
+		return
+	end
+	local store = bestStore :: OrderedDataStore
+	local ok, value = pcall(function()
+		return store:GetAsync(tostring(player.UserId))
+	end)
+	local state = states[player]
+	if ok and typeof(value) == "number" and state then
+		state.bestTime = value / 1000
+		setBestDisplay(player, state.bestTime)
+	end
+end
+
+local function saveBest(player: Player, seconds: number)
+	if not bestStore then
+		return
+	end
+	local store = bestStore :: OrderedDataStore
+	local ms = math.floor(seconds * 1000)
+	task.spawn(function()
+		local ok, err = pcall(function()
+			store:UpdateAsync(tostring(player.UserId), function(old)
+				if typeof(old) == "number" and old <= ms then
+					return nil
+				end
+				return ms
+			end)
+		end)
+		if not ok then
+			warn("[KaijuDash] Could not save best time (publish the game and enable Studio API access to save):", err)
+		end
+	end)
+end
+
+local function onPlayerAdded(player: Player)
+	if states[player] then
+		return
+	end
+	states[player] = {
+		checkpoint = 1,
+		runStart = Workspace:GetServerTimeNow(),
+		coins = {},
+		blocks = {},
+		runCoins = 0,
+		deaths = 0,
+		won = false,
+		bestTime = nil,
+	}
+
+	local stats = Instance.new("Folder")
+	stats.Name = "leaderstats"
+	local wins = Instance.new("IntValue")
+	wins.Name = "Wins"
+	wins.Parent = stats
+	local coins = Instance.new("IntValue")
+	coins.Name = "Coins"
+	coins.Parent = stats
+	local best = Instance.new("StringValue")
+	best.Name = "Best"
+	best.Value = "--"
+	best.Parent = stats
+	stats.Parent = player
+	player.DevEnableMouseLock = false -- shift-lock would spin the character away from the side view
+
+	player.CharacterAdded:Connect(function(character)
+		onCharacterAdded(player, character)
+	end)
+
+	task.spawn(loadBest, player)
+	startRun(player)
+end
+
+Players.PlayerAdded:Connect(onPlayerAdded)
+for _, player in Players:GetPlayers() do
+	task.spawn(onPlayerAdded, player)
+end
+Players.PlayerRemoving:Connect(function(player)
+	states[player] = nil
+end)
+
+--------------------------------------------------------------------------------
+-- Touch triggers: checkpoints and the front door of home
+--------------------------------------------------------------------------------
+
+local function playerFromHit(hit: BasePart): (Player?, Humanoid?)
+	local model = hit:FindFirstAncestorOfClass("Model")
+	if not model then
+		return nil, nil
+	end
+	local player = Players:GetPlayerFromCharacter(model)
+	local humanoid = model:FindFirstChildOfClass("Humanoid")
+	if not player or not humanoid or humanoid.Health <= 0 then
+		return nil, nil
+	end
+	return player, humanoid
+end
+
+for _, trigger in CollectionService:GetTagged("CheckpointTrigger") do
+	local index = trigger:GetAttribute("Index") :: number
+	trigger.Touched:Connect(function(hit)
+		local player = playerFromHit(hit)
+		local state = player and states[player]
+		if not player or not state or state.won or index <= state.checkpoint then
+			return
+		end
+		state.checkpoint = index
+		local spawn = level.checkpoints[index]
+		player.RespawnLocation = spawn
+		player:SetAttribute("Checkpoint", index)
+		player:SetAttribute("CheckpointX", spawn.Position.X)
+		RunEvent:FireClient(player, "Checkpoint", index)
+	end)
+end
+
+level.goal.Touched:Connect(function(hit)
+	local player = playerFromHit(hit)
+	local state = player and states[player]
+	if not player or not state or state.won then
+		return
+	end
+	state.won = true
+	player:SetAttribute("Won", true)
+	local elapsed = Workspace:GetServerTimeNow() - state.runStart
+
+	local wins = getStat(player, "Wins") :: IntValue?
+	if wins then
+		wins.Value += 1
+	end
+	local isNewBest = state.bestTime == nil or elapsed < (state.bestTime :: number)
+	if isNewBest then
+		state.bestTime = elapsed
+		setBestDisplay(player, elapsed)
+		saveBest(player, elapsed)
+	end
+
+	RunEvent:FireClient(player, "Win", {
+		time = elapsed,
+		best = state.bestTime,
+		newBest = isNewBest,
+		coins = state.runCoins,
+		deaths = state.deaths,
+	})
+	for _, other in Players:GetPlayers() do
+		if other ~= player then
+			RunEvent:FireClient(
+				other,
+				"Announce",
+				string.format("%s made it home in %s!", player.DisplayName, formatTime(elapsed))
+			)
+		end
+	end
+end)
+
+--------------------------------------------------------------------------------
+-- Client requests
+--------------------------------------------------------------------------------
+
+RequestDeath.OnServerEvent:Connect(function(player)
+	local state = states[player]
+	if not state or state.won then
+		return
+	end
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if humanoid and humanoid.Health > 0 then
+		humanoid.Health = 0
+	end
+end)
+
+Collected.OnServerEvent:Connect(function(player, kind, id)
+	local state = states[player]
+	if not state or typeof(id) ~= "number" then
+		return
+	end
+	local part: BasePart?
+	if kind == "Coin" then
+		if state.coins[id] then
+			return
+		end
+		part = coinsById[id]
+	elseif kind == "Block" then
+		if state.blocks[id] then
+			return
+		end
+		part = blocksById[id]
+		if part and part:GetAttribute("Reward") ~= "Coin" then
+			part = nil
+		end
+	end
+	local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart") :: BasePart?
+	if not part or not root or (root.Position - part.Position).Magnitude > 16 then
+		return
+	end
+	if kind == "Coin" then
+		state.coins[id] = true
+	else
+		state.blocks[id] = true
+	end
+	state.runCoins += 1
+	local coins = getStat(player, "Coins") :: IntValue?
+	if coins then
+		coins.Value += 1
+	end
+end)
+
+local lastRestart: { [Player]: number } = {}
+RequestRestart.OnServerEvent:Connect(function(player)
+	local now = os.clock()
+	if lastRestart[player] and now - lastRestart[player] < 1.5 then
+		return
+	end
+	lastRestart[player] = now
+	startRun(player)
+end)
+Players.PlayerRemoving:Connect(function(player)
+	lastRestart[player] = nil
+end)
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="8">
+        <Properties>
+          <string name="Name">LevelBuilder</string>
+          <string name="Source"><![CDATA[-- LevelBuilder
+-- Builds the whole side-scrolling course out of plain Parts, so the game needs no hand-made map.
+-- The course runs along +X. Players run on the Z = 0 "lane"; scenery sits behind it (negative Z),
+-- and the camera looks at it from +Z.
+--
+-- Interactive pieces are marked with CollectionService tags and attributes. The client script
+-- (KaijuDashClient/Obstacles) finds them by tag and brings them to life for each player.
+
+local CollectionService = game:GetService("CollectionService")
+local Workspace = game:GetService("Workspace")
+
+local LevelBuilder = {}
+
+local LANE_DEPTH = 10 -- how deep (along Z) the walkable lane is
+local LEVEL_MIN_X = -200
+local LEVEL_MAX_X = 1100
+local HOUSE_X = 905
+
+local C = {
+	Grass = Color3.fromRGB(96, 186, 72),
+	Dirt = Color3.fromRGB(138, 92, 56),
+	Brick = Color3.fromRGB(184, 92, 52),
+	Mystery = Color3.fromRGB(255, 198, 44),
+	Stone = Color3.fromRGB(156, 156, 168),
+	StoneDark = Color3.fromRGB(110, 110, 124),
+	Lava = Color3.fromRGB(255, 96, 24),
+	Street = Color3.fromRGB(58, 60, 68),
+	Line = Color3.fromRGB(240, 210, 70),
+	Coin = Color3.fromRGB(255, 208, 48),
+	SpringPad = Color3.fromRGB(235, 60, 70),
+	Metal = Color3.fromRGB(90, 92, 100),
+	Platform = Color3.fromRGB(110, 90, 220),
+	Crumbly = Color3.fromRGB(196, 150, 96),
+	Crab = Color3.fromRGB(232, 78, 52),
+	White = Color3.fromRGB(250, 250, 250),
+	Black = Color3.fromRGB(20, 20, 24),
+	HouseWall = Color3.fromRGB(250, 232, 196),
+	Roof = Color3.fromRGB(196, 64, 52),
+	Door = Color3.fromRGB(120, 72, 40),
+	Window = Color3.fromRGB(255, 236, 150),
+	Wood = Color3.fromRGB(150, 100, 60),
+	Leaves = Color3.fromRGB(62, 150, 64),
+	Cloud = Color3.fromRGB(255, 255, 255),
+}
+
+--------------------------------------------------------------------------------
+-- Generic helpers
+--------------------------------------------------------------------------------
+
+local function newPart(parent: Instance, props: { [string]: any }, className: string?): BasePart
+	local p = Instance.new(className or "Part") :: any
+	p.Anchored = true
+	p.TopSurface = Enum.SurfaceType.Smooth
+	p.BottomSurface = Enum.SurfaceType.Smooth
+	p.Material = Enum.Material.SmoothPlastic
+	for key, value in props do
+		p[key] = value
+	end
+	p.Parent = parent
+	return p
+end
+
+-- A box spanning x0..x1 and y0..y1, centred on the lane (or on zCenter) with the given depth.
+local function box(
+	parent: Instance,
+	name: string,
+	x0: number,
+	x1: number,
+	y0: number,
+	y1: number,
+	color: Color3,
+	material: Enum.Material?,
+	depth: number?,
+	zCenter: number?
+): BasePart
+	local d = depth or LANE_DEPTH
+	return newPart(parent, {
+		Name = name,
+		Size = Vector3.new(x1 - x0, y1 - y0, d),
+		Position = Vector3.new((x0 + x1) / 2, (y0 + y1) / 2, zCenter or 0),
+		Color = color,
+		Material = material or Enum.Material.SmoothPlastic,
+	})
+end
+
+local function ellipsoid(
+	parent: Instance,
+	name: string,
+	size: Vector3,
+	cframe: CFrame,
+	color: Color3,
+	material: Enum.Material?
+): BasePart
+	local p = newPart(parent, {
+		Name = name,
+		Size = size,
+		CFrame = cframe,
+		Color = color,
+		Material = material or Enum.Material.SmoothPlastic,
+		CanCollide = false,
+	})
+	local mesh = Instance.new("SpecialMesh")
+	mesh.MeshType = Enum.MeshType.Sphere
+	mesh.Parent = p
+	return p
+end
+
+-- Puts text on the face of a part that the camera sees (+Z, which Roblox calls "Back").
+local function addLabel(part: BasePart, text: string, textColor: Color3, strokeColor: Color3?)
+	local gui = Instance.new("SurfaceGui")
+	gui.Face = Enum.NormalId.Back
+	gui.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
+	gui.PixelsPerStud = 40
+	gui.LightInfluence = 0
+	gui.Parent = part
+
+	local label = Instance.new("TextLabel")
+	label.BackgroundTransparency = 1
+	label.Size = UDim2.fromScale(1, 1)
+	label.Font = Enum.Font.FredokaOne
+	label.Text = text
+	label.TextScaled = true
+	label.TextColor3 = textColor
+	label.TextStrokeColor3 = strokeColor or Color3.new(0, 0, 0)
+	label.TextStrokeTransparency = strokeColor and 0 or 1
+	label.Parent = gui
+	return gui
+end
+
+-- A triangle seen from the camera, made of two wedges back to back.
+-- peakX is the tip, (x0..x1) the base, y0 the base height, y1 the tip height.
+local function triangle(
+	parent: Instance,
+	name: string,
+	x0: number,
+	x1: number,
+	y0: number,
+	y1: number,
+	depth: number,
+	zCenter: number,
+	color: Color3,
+	material: Enum.Material?
+)
+	local halfW = (x1 - x0) / 2
+	local h = y1 - y0
+	local yMid = y0 + h / 2
+	local peakX = x0 + halfW
+	-- A WedgePart's tall face is its +Z side. Turning it -90/+90 degrees about Y points that
+	-- tall face at the peak, so the slope runs down toward the outside on both halves.
+	local left = newPart(parent, {
+		Name = name,
+		Size = Vector3.new(depth, h, halfW),
+		CFrame = CFrame.new(peakX - halfW / 2, yMid, zCenter) * CFrame.Angles(0, math.rad(90), 0),
+		Color = color,
+		Material = material or Enum.Material.SmoothPlastic,
+	}, "WedgePart")
+	local right = newPart(parent, {
+		Name = name,
+		Size = Vector3.new(depth, h, halfW),
+		CFrame = CFrame.new(peakX + halfW / 2, yMid, zCenter) * CFrame.Angles(0, math.rad(-90), 0),
+		Color = color,
+		Material = material or Enum.Material.SmoothPlastic,
+	}, "WedgePart")
+	return left, right
+end
+
+local function tag(inst: Instance, tagName: string, attributes: { [string]: any }?)
+	CollectionService:AddTag(inst, tagName)
+	if attributes then
+		for key, value in attributes do
+			inst:SetAttribute(key, value)
+		end
+	end
+end
+
+--------------------------------------------------------------------------------
+-- Course pieces
+--------------------------------------------------------------------------------
+
+local Builder = {}
+Builder.__index = Builder
+
+function Builder.new(root: Folder)
+	local self = setmetatable({}, Builder)
+	self.root = root
+	self.folders = {}
+	for _, name in { "Ground", "Blocks", "Coins", "Hazards", "Movers", "Enemies", "Checkpoints", "Scenery", "Home" } do
+		local f = Instance.new("Folder")
+		f.Name = name
+		f.Parent = root
+		self.folders[name] = f
+	end
+	self.coinCount = 0
+	self.checkpoints = {} :: { SpawnLocation }
+	return self
+end
+
+-- Walkable ground from x0 to x1, top surface at height `top` (normally 0).
+function Builder:ground(x0: number, x1: number, top: number?)
+	local t = top or 0
+	box(self.folders.Ground, "Grass", x0, x1, t - 1.5, t, C.Grass, Enum.Material.Grass)
+	box(self.folders.Ground, "Dirt", x0, x1, -40, t - 1.5, C.Dirt, Enum.Material.Ground)
+end
+
+function Builder:brick(x: number, y: number)
+	local p = newPart(self.folders.Blocks, {
+		Name = "Brick",
+		Size = Vector3.new(4, 4, 4),
+		Position = Vector3.new(x, y, 0),
+		Color = C.Brick,
+		Material = Enum.Material.Brick,
+	})
+	return p
+end
+
+-- A "!" block. Bonk it from below for a reward ("Coin" or "Speed").
+function Builder:mystery(x: number, y: number, reward: string)
+	local p = newPart(self.folders.Blocks, {
+		Name = "MysteryBlock",
+		Size = Vector3.new(4, 4, 4),
+		Position = Vector3.new(x, y, 0),
+		Color = C.Mystery,
+		Material = Enum.Material.SmoothPlastic,
+	})
+	addLabel(p, "!", C.White, Color3.fromRGB(160, 90, 0))
+	tag(p, "MysteryBlock", { Reward = reward })
+	return p
+end
+
+function Builder:coin(x: number, y: number)
+	self.coinCount += 1
+	local p = newPart(self.folders.Coins, {
+		Name = "Coin" .. self.coinCount,
+		Shape = Enum.PartType.Cylinder,
+		Size = Vector3.new(0.4, 2.2, 2.2),
+		CFrame = CFrame.new(x, y, 0) * CFrame.Angles(0, math.rad(90), 0),
+		Color = C.Coin,
+		Material = Enum.Material.Metal,
+		Reflectance = 0.15,
+		CanCollide = false,
+		CanTouch = false,
+		CastShadow = false,
+	})
+	tag(p, "Coin", { CoinId = self.coinCount })
+	return p
+end
+
+function Builder:coinRow(x0: number, x1: number, y: number, step: number?)
+	local s = step or 3
+	for x = x0, x1, s do
+		self:coin(x, y)
+	end
+end
+
+-- An arc of coins (good for showing the path of a jump).
+function Builder:coinArc(x0: number, x1: number, y: number, height: number, count: number)
+	for i = 0, count - 1 do
+		local a = i / (count - 1)
+		self:coin(x0 + (x1 - x0) * a, y + math.sin(a * math.pi) * height)
+	end
+end
+
+-- A chunky stone tower to hop over.
+function Builder:pillar(x: number, height: number, width: number?)
+	local w = width or 5
+	box(self.folders.Blocks, "Pillar", x - w / 2, x + w / 2, 0, height - 1, C.Stone, Enum.Material.Cobblestone, 7)
+	box(
+		self.folders.Blocks,
+		"PillarCap",
+		x - w / 2 - 0.5,
+		x + w / 2 + 0.5,
+		height - 1,
+		height,
+		C.StoneDark,
+		Enum.Material.Slate,
+		8
+	)
+end
+
+-- Staircase of `steps` steps starting at x0. dir = 1 goes up to the right, -1 goes down.
+function Builder:stairs(x0: number, steps: number, dir: number, stepW: number, stepH: number)
+	for i = 0, steps - 1 do
+		local h = dir == 1 and (i + 1) * stepH or (steps - i) * stepH
+		box(self.folders.Blocks, "Step", x0 + i * stepW, x0 + (i + 1) * stepW, 0, h, C.Brick, Enum.Material.Brick)
+	end
+end
+
+function Builder:spring(x: number, groundY: number?)
+	local y = groundY or 0
+	box(self.folders.Movers, "SpringBase", x - 2.2, x + 2.2, y, y + 0.6, C.Metal, Enum.Material.DiamondPlate, 4.4)
+	newPart(self.folders.Movers, {
+		Name = "SpringCoil",
+		Shape = Enum.PartType.Cylinder,
+		Size = Vector3.new(1.2, 2, 2),
+		CFrame = CFrame.new(x, y + 1.2, 0) * CFrame.Angles(0, 0, math.rad(90)),
+		Color = Color3.fromRGB(200, 200, 210),
+		Material = Enum.Material.Metal,
+		CanCollide = false,
+	})
+	local pad = box(
+		self.folders.Movers,
+		"SpringPad",
+		x - 2,
+		x + 2,
+		y + 1.8,
+		y + 2.4,
+		C.SpringPad,
+		Enum.Material.SmoothPlastic,
+		4
+	)
+	tag(pad, "Spring", { Power = 0 }) -- 0 = use Config.SPRING_POWER
+	return pad
+end
+
+-- A row of spikes on the ground between x0 and x1. Touching them sends you back to the checkpoint.
+function Builder:spikes(x0: number, x1: number, y: number?)
+	local base = y or 0
+	local count = math.max(1, math.floor((x1 - x0) / 2))
+	local w = (x1 - x0) / count
+	for i = 0, count - 1 do
+		local a, b = triangle(
+			self.folders.Hazards,
+			"Spike",
+			x0 + i * w,
+			x0 + (i + 1) * w,
+			base,
+			base + 2.2,
+			4,
+			0,
+			C.Metal,
+			Enum.Material.Metal
+		)
+		a.CanCollide = false
+		b.CanCollide = false
+	end
+	local hitbox = box(self.folders.Hazards, "SpikeHitbox", x0 + 0.4, x1 - 0.4, base, base + 1.4, C.Metal, nil, 4)
+	hitbox.Transparency = 1
+	hitbox.CanCollide = false
+	tag(hitbox, "Hazard", { DeathMessage = "Ouch! Spikes!" })
+end
+
+function Builder:movingPlatform(
+	x: number,
+	y: number,
+	width: number,
+	axis: string,
+	distance: number,
+	period: number,
+	phase: number?
+)
+	local p = newPart(self.folders.Movers, {
+		Name = "MovingPlatform",
+		Size = Vector3.new(width, 1.5, 8),
+		Position = Vector3.new(x, y - 0.75, 0),
+		Color = C.Platform,
+		Material = Enum.Material.SmoothPlastic,
+	})
+	addLabel(p, axis == "X" and "<   >" or "^", Color3.fromRGB(255, 230, 90))
+	tag(p, "MovingPlatform", {
+		Origin = p.Position,
+		Axis = axis,
+		Distance = distance,
+		Period = period,
+		Phase = phase or 0,
+	})
+	return p
+end
+
+-- Crumbles and falls a moment after you land on it.
+function Builder:fallingPlatform(x: number, y: number, width: number)
+	local p = newPart(self.folders.Movers, {
+		Name = "FallingPlatform",
+		Size = Vector3.new(width, 1.6, 8),
+		Position = Vector3.new(x, y - 0.8, 0),
+		Color = C.Crumbly,
+		Material = Enum.Material.Sandstone,
+	})
+	tag(p, "FallingPlatform")
+	return p
+end
+
+-- A block with a spinning arm of fireballs around it.
+function Builder:fireBar(x: number, y: number, balls: number, speed: number, startAngle: number)
+	local p = newPart(self.folders.Hazards, {
+		Name = "FireBarBlock",
+		Size = Vector3.new(4, 4, 4),
+		Position = Vector3.new(x, y, 0),
+		Color = C.StoneDark,
+		Material = Enum.Material.Basalt,
+	})
+	tag(p, "FireBar", { Balls = balls, Speed = speed, StartAngle = startAngle })
+	return p
+end
+
+-- A grumpy crab that scuttles between minX and maxX. Stomp it from above!
+function Builder:crab(minX: number, maxX: number, groundY: number?, speed: number?)
+	local y = (groundY or 0) + 1.3
+	local model = Instance.new("Model")
+	model.Name = "Crab"
+
+	local function piece(name: string, size: Vector3, offset: Vector3, color: Color3, ball: boolean?)
+		local p = newPart(model, {
+			Name = name,
+			Size = size,
+			Position = Vector3.new(minX, y, 0) + offset,
+			Color = color,
+			CanCollide = false,
+			CanQuery = false,
+			CanTouch = false,
+		})
+		if ball then
+			local m = Instance.new("SpecialMesh")
+			m.MeshType = Enum.MeshType.Sphere
+			m.Parent = p
+		end
+		return p
+	end
+
+	local body = piece("Body", Vector3.new(4.2, 2.4, 3), Vector3.zero, C.Crab, true)
+	piece("ClawL", Vector3.new(1.6, 1.3, 1.2), Vector3.new(-2.5, 0.5, 0.6), C.Crab, true)
+	piece("ClawR", Vector3.new(1.6, 1.3, 1.2), Vector3.new(2.5, 0.5, 0.6), C.Crab, true)
+	piece("StalkL", Vector3.new(0.25, 1, 0.25), Vector3.new(-0.8, 1.4, 0.6), C.Crab)
+	piece("StalkR", Vector3.new(0.25, 1, 0.25), Vector3.new(0.8, 1.4, 0.6), C.Crab)
+	piece("EyeL", Vector3.new(0.9, 0.9, 0.9), Vector3.new(-0.8, 2.1, 0.6), C.White, true)
+	piece("EyeR", Vector3.new(0.9, 0.9, 0.9), Vector3.new(0.8, 2.1, 0.6), C.White, true)
+	piece("PupilL", Vector3.new(0.45, 0.45, 0.45), Vector3.new(-0.8, 2.1, 1.0), C.Black, true)
+	piece("PupilR", Vector3.new(0.45, 0.45, 0.45), Vector3.new(0.8, 2.1, 1.0), C.Black, true)
+	for i, lx in { -1.5, -0.6, 0.6, 1.5 } do
+		piece("Leg" .. i, Vector3.new(0.3, 1, 0.3), Vector3.new(lx, -1.1, 0.4), Color3.fromRGB(190, 60, 40))
+	end
+
+	model.PrimaryPart = body
+	model.Parent = self.folders.Enemies
+	tag(model, "Crab", {
+		MinX = minX,
+		MaxX = maxX,
+		Speed = speed or 7,
+		BaseY = y,
+		HalfWidth = 2.1,
+		HalfHeight = 1.2,
+	})
+	return model
+end
+
+function Builder:sign(x: number, text: string, y: number?, width: number?)
+	local w = width or 14
+	local top = y or 9
+	box(self.folders.Scenery, "SignPost", x - 0.4, x + 0.4, 0, top - 3, C.Wood, Enum.Material.Wood, 0.8, -4.2)
+	local board = box(
+		self.folders.Scenery,
+		"SignBoard",
+		x - w / 2,
+		x + w / 2,
+		top - 4,
+		top,
+		C.Wood,
+		Enum.Material.WoodPlanks,
+		0.6,
+		-3.8
+	)
+	board.CanCollide = false
+	addLabel(board, text, C.White, Color3.fromRGB(60, 30, 10))
+end
+
+-- A checkpoint flag. Reaching it moves your respawn point here.
+function Builder:checkpoint(x: number)
+	local index = #self.checkpoints + 1
+	local spawn = Instance.new("SpawnLocation")
+	spawn.Name = "Checkpoint" .. index
+	spawn.Anchored = true
+	spawn.Size = Vector3.new(6, 0.4, 6)
+	spawn.Position = Vector3.new(x, 0, 0)
+	spawn.Neutral = true
+	spawn.Duration = 0
+	spawn.Color = index == 1 and Color3.fromRGB(80, 200, 255) or Color3.fromRGB(200, 200, 200)
+	spawn.Material = Enum.Material.Neon
+	spawn.TopSurface = Enum.SurfaceType.Smooth
+	spawn.Parent = self.folders.Checkpoints
+	for _, child in spawn:GetChildren() do
+		if child:IsA("Decal") then
+			child:Destroy()
+		end
+	end
+	table.insert(self.checkpoints, spawn)
+
+	if index > 1 then
+		newPart(self.folders.Checkpoints, {
+			Name = "FlagPole",
+			Shape = Enum.PartType.Cylinder,
+			Size = Vector3.new(16, 0.6, 0.6),
+			CFrame = CFrame.new(x, 8, -3.5) * CFrame.Angles(0, 0, math.rad(90)),
+			Color = C.White,
+			Material = Enum.Material.Metal,
+		})
+		local flag = newPart(self.folders.Checkpoints, {
+			Name = "Flag" .. index,
+			Size = Vector3.new(5, 3.2, 0.2),
+			Position = Vector3.new(x + 2.8, 14, -3.5),
+			Color = Color3.fromRGB(220, 60, 60),
+			Material = Enum.Material.Fabric,
+			CanCollide = false,
+		})
+		addLabel(flag, "CP", C.White)
+		spawn:SetAttribute("Flag", flag.Name)
+
+		local trigger = box(self.folders.Checkpoints, "CheckpointTrigger", x - 2, x + 2, -10, 60, C.White, nil, 12)
+		trigger.Transparency = 1
+		trigger.CanCollide = false
+		tag(trigger, "CheckpointTrigger", { Index = index })
+	end
+	return spawn
+end
+
+--------------------------------------------------------------------------------
+-- Scenery
+--------------------------------------------------------------------------------
+
+function Builder:building(
+	x: number,
+	z: number,
+	w: number,
+	h: number,
+	d: number,
+	color: Color3,
+	rng: Random,
+	tilt: number?
+)
+	local cf = CFrame.new(x, h / 2 - 1, z) * CFrame.Angles(0, 0, math.rad(tilt or 0))
+	local b = newPart(self.folders.Scenery, {
+		Name = "Building",
+		Size = Vector3.new(w, h, d),
+		CFrame = cf,
+		Color = color,
+		Material = Enum.Material.Concrete,
+		CanCollide = false,
+		CanQuery = false,
+		CastShadow = false,
+	})
+	local gui = Instance.new("SurfaceGui")
+	gui.Face = Enum.NormalId.Back
+	gui.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
+	gui.PixelsPerStud = 8
+	gui.LightInfluence = 0.6
+	gui.Parent = b
+	local cols = math.max(1, math.floor(w / 5))
+	local rows = math.max(1, math.floor((h - 4) / 6))
+	for r = 0, rows - 1 do
+		for c = 0, cols - 1 do
+			local win = Instance.new("Frame")
+			win.BorderSizePixel = 0
+			win.Size = UDim2.fromScale(0.55 / cols, 0.55 / rows)
+			win.Position = UDim2.fromScale((c + 0.225) / cols, (r + 0.225) / rows * ((h - 4) / h) + 2 / h)
+			local lit = rng:NextNumber() < 0.35
+			win.BackgroundColor3 = lit and C.Window or Color3.fromRGB(70, 90, 120)
+			win.Parent = gui
+		end
+	end
+	return b
+end
+
+function Builder:tree(x: number, z: number, scale: number)
+	newPart(self.folders.Scenery, {
+		Name = "Trunk",
+		Size = Vector3.new(1.4, 6, 1.4) * scale,
+		Position = Vector3.new(x, -1 + 3 * scale, z),
+		Color = C.Wood,
+		Material = Enum.Material.Wood,
+		CanCollide = false,
+		CanQuery = false,
+	})
+	ellipsoid(
+		self.folders.Scenery,
+		"Leaves",
+		Vector3.new(7, 6, 7) * scale,
+		CFrame.new(x, -1 + 8 * scale, z),
+		C.Leaves,
+		Enum.Material.Grass
+	)
+end
+
+function Builder:cloud(x: number, y: number, z: number, rng: Random)
+	for i = 1, 4 do
+		local s = rng:NextNumber(6, 11)
+		ellipsoid(
+			self.folders.Scenery,
+			"Cloud",
+			Vector3.new(s * 1.6, s, s),
+			CFrame.new(x + (i - 2.5) * 6, y + rng:NextNumber(-2, 2), z),
+			C.Cloud
+		)
+	end
+end
+
+function Builder:house(x: number)
+	local f = self.folders.Home
+	local z0, z1 = -26, -6
+	local zc = (z0 + z1) / 2
+	local depth = z1 - z0
+
+	box(f, "HouseWalls", x - 15, x + 15, 0, 18, C.HouseWall, Enum.Material.SmoothPlastic, depth, zc)
+	triangle(f, "Roof", x - 17, x + 17, 18, 30, depth + 2, zc, C.Roof, Enum.Material.Slate)
+	box(f, "Chimney", x + 7, x + 10, 22, 33, C.Brick, Enum.Material.Brick, 3, zc - 3)
+
+	local door = box(f, "Door", x - 2.5, x + 2.5, 0, 8.5, C.Door, Enum.Material.Wood, 0.4, z1 + 0.2)
+	door.CanCollide = false
+	newPart(f, {
+		Name = "DoorKnob",
+		Shape = Enum.PartType.Ball,
+		Size = Vector3.new(0.6, 0.6, 0.6),
+		Position = Vector3.new(x + 1.6, 4.2, z1 + 0.5),
+		Color = C.Mystery,
+		Material = Enum.Material.Metal,
+		CanCollide = false,
+	})
+	for _, wx in { x - 9, x + 9 } do
+		box(f, "WindowFrame", wx - 2.6, wx + 2.6, 8.4, 13.6, C.White, Enum.Material.SmoothPlastic, 0.3, z1 + 0.15)
+		local win = box(f, "Window", wx - 2.1, wx + 2.1, 8.9, 13.1, C.Window, Enum.Material.Neon, 0.3, z1 + 0.25)
+		win.CanCollide = false
+	end
+	local homeSign = box(f, "HomeSign", x - 5, x + 5, 10, 13, C.Wood, Enum.Material.WoodPlanks, 0.3, z1 + 0.2)
+	addLabel(homeSign, "HOME", C.White, Color3.fromRGB(80, 40, 10))
+
+	-- Welcome mat in the lane, and the invisible finish trigger
+	local mat = box(f, "WelcomeMat", x - 3, x + 3, 0, 0.12, Color3.fromRGB(60, 160, 80), Enum.Material.Fabric, 6)
+	mat.CanCollide = false
+	local goal = box(f, "GoalTrigger", x - 5, x + 5, -5, 40, C.White, nil, 12)
+	goal.Transparency = 1
+	goal.CanCollide = false
+	tag(goal, "Goal")
+
+	-- Picket fence behind the lane
+	for fx = x - 30, x - 18, 2 do
+		box(f, "Picket", fx - 0.4, fx + 0.4, 0, 3, C.White, Enum.Material.Wood, 0.4, -5.5).CanCollide = false
+	end
+	box(f, "FenceRail", x - 30.4, x - 17.6, 1.6, 2.2, C.White, Enum.Material.Wood, 0.3, -5.7).CanCollide = false
+
+	-- Mailbox
+	box(f, "MailboxPost", x - 23.3, x - 22.7, 0, 3.5, C.Wood, Enum.Material.Wood, 0.6, -4.5).CanCollide = false
+	box(f, "Mailbox", x - 24, x - 22, 3.5, 5, Color3.fromRGB(40, 90, 200), Enum.Material.Metal, 1.4, -4.5).CanCollide =
+		false
+
+	-- Sparkles so the finish is easy to spot
+	local sparkle = Instance.new("Sparkles")
+	sparkle.SparkleColor = C.Window
+	sparkle.Parent = mat
+	return door
+end
+
+--------------------------------------------------------------------------------
+-- The course
+--------------------------------------------------------------------------------
+
+function LevelBuilder.build(): {
+	root: Folder,
+	checkpoints: { SpawnLocation },
+	goal: BasePart,
+	startX: number,
+	goalX: number,
+}
+	local old = Workspace:FindFirstChild("KaijuDashLevel")
+	if old then
+		old:Destroy()
+	end
+	local root = Instance.new("Folder")
+	root.Name = "KaijuDashLevel"
+
+	local b = Builder.new(root)
+	local rng = Random.new(20261217)
+
+	-- Lava under the whole lane, and the street the kaiju stomps along behind it
+	local lava =
+		box(b.folders.Hazards, "Lava", LEVEL_MIN_X, LEVEL_MAX_X, -14, -10, C.Lava, Enum.Material.Neon, LANE_DEPTH + 1)
+	tag(lava, "Hazard", { DeathMessage = "You fell into the lava!" })
+	box(b.folders.Ground, "Street", LEVEL_MIN_X, LEVEL_MAX_X, -40, -1, C.Street, Enum.Material.Asphalt, 40, -26)
+	box(
+		b.folders.Ground,
+		"CityGround",
+		LEVEL_MIN_X,
+		LEVEL_MAX_X,
+		-40,
+		-1,
+		Color3.fromRGB(150, 150, 150),
+		Enum.Material.Concrete,
+		100,
+		-96
+	)
+	for x = LEVEL_MIN_X + 6, LEVEL_MAX_X - 6, 14 do
+		local line =
+			box(b.folders.Scenery, "RoadLine", x - 3, x + 3, -1, -0.92, C.Line, Enum.Material.SmoothPlastic, 0.6, -36)
+		line.CanCollide = false
+	end
+	-- Invisible walls at both ends
+	for _, wx in { -126, 1001 } do
+		local wall = box(b.folders.Ground, "BoundaryWall", wx - 1, wx + 1, -10, 120, C.White, nil, 30)
+		wall.Transparency = 1
+	end
+
+	---------------------------------------------------------------- 0) Start
+	b:ground(-125, 70)
+	b:checkpoint(0) -- checkpoint 1 = the start
+	b:sign(-14, "A KAIJU IS LOOSE!", 10, 16)
+	b:sign(16, "RUN HOME  >>>", 9, 14)
+	b:coinRow(30, 54, 3)
+
+	---------------------------------------------------------------- 1) Blocks
+	b:ground(70, 150)
+	b:mystery(85, 9, "Coin")
+	b:brick(89, 9)
+	b:mystery(93, 9, "Speed")
+	b:brick(97, 9)
+	b:mystery(93, 20, "Coin")
+	b:coinRow(86, 96, 14, 5)
+	b:pillar(116, 5)
+	b:pillar(136, 8)
+	b:coinArc(119, 133, 9, 4, 5)
+
+	---------------------------------------------------------------- 2) Pits
+	b:ground(150, 170)
+	b:coinArc(168, 178, 3, 5, 4)
+	b:ground(176, 196)
+	b:coinArc(193, 207, 3, 6, 5)
+	b:ground(204, 222)
+	b:coinArc(219, 235, 3, 7, 5)
+	b:sign(210, "MIND THE GAPS", 9, 12)
+
+	---------------------------------------------------------------- 3) Staircases over a pit
+	b:ground(232, 260)
+	b:stairs(236, 5, 1, 4, 2.5)
+	box(b.folders.Blocks, "StairTop", 256, 260, 0, 12.5, C.Brick, Enum.Material.Brick)
+	b:coinArc(258, 270, 14, 4, 4)
+	b:ground(268, 470)
+	b:stairs(268, 5, -1, 4, 2.5)
+
+	---------------------------------------------------------------- 4) Crabs and spikes
+	b:checkpoint(300)
+	b:crab(310, 340, 0, 7)
+	b:crab(352, 384, 0, 9)
+	-- A high brick ceiling with a "!" block: you can still jump over the crab underneath it
+	b:brick(358, 12)
+	b:brick(362, 12)
+	b:mystery(366, 12, "Coin")
+	b:brick(370, 12)
+	b:brick(374, 12)
+	b:coinRow(358, 374, 5, 4)
+	b:spikes(395, 403)
+	b:coinArc(392, 406, 4, 6, 5)
+
+	---------------------------------------------------------------- 5) Spring over a tall wall
+	b:sign(420, "BOING!", 8, 8)
+	b:spring(430)
+	box(b.folders.Blocks, "TallWall", 440, 446, 0, 22, C.Stone, Enum.Material.Cobblestone, 8)
+	box(b.folders.Blocks, "TallWallCap", 439.5, 446.5, 22, 23, C.StoneDark, Enum.Material.Slate, 9)
+	b:coinRow(431, 431, 12)
+	b:coinRow(431, 431, 20)
+	b:coinRow(435, 445, 30, 5)
+
+	---------------------------------------------------------------- 6) Moving platforms over lava
+	b:movingPlatform(482, 2, 8, "X", 6, 3.2, 0)
+	b:movingPlatform(506, 4, 8, "Y", 4, 2.6, 1.5)
+	b:movingPlatform(530, 3, 8, "X", 6, 3.0, 3)
+	b:coinRow(482, 482, 6)
+	b:coinRow(506, 506, 12)
+	b:coinRow(530, 530, 7)
+	b:ground(548, 575)
+
+	---------------------------------------------------------------- 7) Crumbling bridge
+	b:sign(560, "DON'T STOP!", 9, 12)
+	for _, px in { 582, 594, 606, 618, 630 } do
+		b:fallingPlatform(px, 0, 6)
+		b:coin(px, 4)
+	end
+	b:ground(638, 840)
+
+	---------------------------------------------------------------- 8) Fire bars
+	b:checkpoint(650)
+	b:fireBar(682, 2, 5, 1.7, 0)
+	b:fireBar(722, 13, 6, -1.5, math.pi)
+	b:coinRow(700, 712, 3)
+	b:spikes(742, 750)
+	b:coinArc(739, 753, 4, 6, 5)
+
+	---------------------------------------------------------------- 9) Final sprint home
+	b:mystery(772, 9, "Speed")
+	b:pillar(792, 4, 4)
+	b:pillar(814, 6, 4)
+	b:coinArc(833, 857, 3, 8, 6)
+	b:ground(850, 1000)
+	b:sign(870, "ALMOST HOME!", 9, 12)
+	b:house(HOUSE_X)
+
+	---------------------------------------------------------------- Scenery
+	-- City skyline behind the street. Near the start the kaiju has already wrecked a few blocks.
+	local palette = {
+		Color3.fromRGB(150, 160, 180),
+		Color3.fromRGB(120, 130, 155),
+		Color3.fromRGB(175, 165, 150),
+		Color3.fromRGB(110, 115, 130),
+		Color3.fromRGB(160, 140, 130),
+	}
+	local x = LEVEL_MIN_X + 10
+	while x < LEVEL_MAX_X - 120 do
+		local w = rng:NextInteger(14, 26)
+		local h = rng:NextInteger(26, 80)
+		local wrecked = x < -10
+		local z = -66 - rng:NextInteger(0, 30)
+		if x < HOUSE_X - 60 or x > HOUSE_X + 60 then
+			b:building(
+				x + w / 2,
+				z,
+				w,
+				wrecked and h * 0.55 or h,
+				16,
+				palette[rng:NextInteger(1, #palette)],
+				rng,
+				wrecked and rng:NextNumber(-12, 12) or 0
+			)
+		end
+		x += w + rng:NextInteger(3, 10)
+	end
+	-- Rubble from the kaiju's rampage
+	for _ = 1, 14 do
+		local s = rng:NextNumber(2, 6)
+		newPart(b.folders.Scenery, {
+			Name = "Rubble",
+			Size = Vector3.new(s, s * 0.7, s),
+			CFrame = CFrame.new(rng:NextNumber(-180, -20), -1 + s * 0.3, rng:NextNumber(-60, -44))
+				* CFrame.Angles(rng:NextNumber(0, 1), rng:NextNumber(0, 3), rng:NextNumber(0, 1)),
+			Color = Color3.fromRGB(130, 130, 140),
+			Material = Enum.Material.Concrete,
+			CanCollide = false,
+			CanQuery = false,
+		})
+	end
+	for tx = -100, 980, 34 do
+		b:tree(tx + rng:NextNumber(-6, 6), -46 - rng:NextNumber(0, 4), rng:NextNumber(0.9, 1.4))
+	end
+	for cx = -150, 1050, 85 do
+		b:cloud(cx + rng:NextNumber(-20, 20), rng:NextNumber(62, 80), -110, rng)
+	end
+
+	root:SetAttribute("StartX", 0)
+	root:SetAttribute("GoalX", HOUSE_X)
+	root:SetAttribute("CoinCount", b.coinCount)
+	root.Parent = Workspace
+
+	local goal = b.folders.Home:FindFirstChild("GoalTrigger") :: BasePart
+	return {
+		root = root,
+		checkpoints = b.checkpoints,
+		goal = goal,
+		startX = 0,
+		goalX = HOUSE_X,
+	}
+end
+
+return LevelBuilder
+]]></string>
+        </Properties>
+      </Item>
+    </Item>
+  </Item>
+  <Item class="SoundService" referent="9">
+    <Properties>
+      <string name="Name">SoundService</string>
+    </Properties>
+  </Item>
+  <Item class="StarterGui" referent="10">
+    <Properties>
+      <string name="Name">StarterGui</string>
+    </Properties>
+  </Item>
+  <Item class="StarterPack" referent="11">
+    <Properties>
+      <string name="Name">StarterPack</string>
+    </Properties>
+  </Item>
+  <Item class="StarterPlayer" referent="12">
+    <Properties>
+      <string name="Name">StarterPlayer</string>
+      <float name="CharacterJumpPower">62</float>
+      <bool name="CharacterUseJumpPower">true</bool>
+      <float name="CharacterWalkSpeed">24</float>
+      <bool name="EnableMouseLockOption">false</bool>
+    </Properties>
+    <Item class="StarterPlayerScripts" referent="13">
+      <Properties>
+        <string name="Name">StarterPlayerScripts</string>
+      </Properties>
+      <Item class="Folder" referent="14">
+        <Properties>
+          <string name="Name">KaijuDashClient</string>
+        </Properties>
+        <Item class="LocalScript" referent="15">
+          <Properties>
+            <string name="Name">ClientMain</string>
+            <string name="Source"><![CDATA[-- KaijuDashClient
+-- Runs the game for the local player: side-scrolling camera and controls, the kaiju chase,
+-- obstacles, deaths, and the walk into your house when you win.
+
+local Debris = game:GetService("Debris")
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local SoundService = game:GetService("SoundService")
+local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+
+if not game:IsLoaded() then
+	game.Loaded:Wait()
+end
+
+local player = Players.LocalPlayer
+local Config = require(ReplicatedStorage:WaitForChild("KaijuDash"):WaitForChild("Config"))
+local remotes = ReplicatedStorage:WaitForChild("KaijuDashRemotes")
+local RunEvent = remotes:WaitForChild("RunEvent") :: RemoteEvent
+local RequestDeath = remotes:WaitForChild("RequestDeath") :: RemoteEvent
+local Collected = remotes:WaitForChild("Collected") :: RemoteEvent
+local RequestRestart = remotes:WaitForChild("RequestRestart") :: RemoteEvent
+local level = Workspace:WaitForChild("KaijuDashLevel")
+
+local Hud = require(script.Parent:WaitForChild("Hud"))
+local Kaiju = require(script.Parent:WaitForChild("Kaiju"))
+local Obstacles = require(script.Parent:WaitForChild("Obstacles"))
+
+local START_X = level:GetAttribute("StartX") or 0
+local GOAL_X = level:GetAttribute("GoalX") or 905
+local LANE_Z = Config.LANE_Z
+
+local localFolder = Instance.new("Folder")
+localFolder.Name = "KaijuDashLocal"
+localFolder.Parent = Workspace
+
+--------------------------------------------------------------------------------
+-- Sounds (all optional, see Config.SOUNDS)
+--------------------------------------------------------------------------------
+
+local sounds: { [string]: Sound } = {}
+for name, id in Config.SOUNDS do
+	if id ~= "" then
+		local sound = Instance.new("Sound")
+		sound.Name = "KaijuDash_" .. name
+		sound.SoundId = id
+		sound.Volume = 0.6
+		sound.Parent = SoundService
+		sounds[name] = sound
+		if name == "Music" then
+			sound.Looped = true
+			sound.Volume = 0.3
+			sound:Play()
+		end
+	end
+end
+
+local function play(name: string, volume: number?)
+	local sound = sounds[name]
+	if sound then
+		if volume then
+			sound.Volume = volume
+		end
+		SoundService:PlayLocalSound(sound)
+	end
+end
+
+--------------------------------------------------------------------------------
+-- State
+--------------------------------------------------------------------------------
+
+local hud = Hud.new(player)
+local character: Model? = nil
+local humanoid: Humanoid? = nil
+local root: BasePart? = nil
+local alive = false
+local won = false
+local finalTime: number? = nil
+local runCoins = 0
+local lifeId = 0
+local boostUntil = 0
+local slowUntil = 0
+local jumpCutAllowed = false
+local noJumpCutUntil = 0
+
+local camX, camY = START_X, 3
+local lookAhead = 0
+local zoom = Config.CAMERA_DISTANCE
+local shake = 0
+local snapCamera = true
+
+local door = level:FindFirstChild("Home") and level.Home:FindFirstChild("Door") :: BasePart?
+local doorColor = door and door.Color
+
+local kaiju -- assigned below (callbacks refer to it)
+
+--------------------------------------------------------------------------------
+-- Controls: only left/right matter in a side-scroller
+--------------------------------------------------------------------------------
+
+local controls = nil
+do
+	local ok, playerModule = pcall(function()
+		return require(player:WaitForChild("PlayerScripts"):WaitForChild("PlayerModule", 10) :: ModuleScript)
+	end)
+	if ok and playerModule then
+		controls = playerModule:GetControls()
+	end
+end
+
+local function getMoveX(): number
+	if controls then
+		return controls:GetMoveVector().X
+	end
+	local x = 0
+	if UserInputService:IsKeyDown(Enum.KeyCode.D) or UserInputService:IsKeyDown(Enum.KeyCode.Right) then
+		x += 1
+	end
+	if UserInputService:IsKeyDown(Enum.KeyCode.A) or UserInputService:IsKeyDown(Enum.KeyCode.Left) then
+		x -= 1
+	end
+	return x
+end
+
+local function jumpHeld(): boolean
+	if UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled then
+		return true -- touch jump button: always full jumps
+	end
+	return UserInputService:IsKeyDown(Enum.KeyCode.Space)
+		or UserInputService:IsGamepadButtonDown(Enum.UserInputType.Gamepad1, Enum.KeyCode.ButtonA)
+end
+
+-- The default control script moves you relative to the camera (W = away from the camera). We run
+-- right after it and replace that with left/right only.
+RunService:BindToRenderStep("KaijuDashSideScroll", Enum.RenderPriority.Input.Value + 1, function()
+	if humanoid and alive and not won then
+		humanoid:Move(Vector3.new(getMoveX(), 0, 0), false)
+	end
+end)
+
+--------------------------------------------------------------------------------
+-- Dying and winning
+--------------------------------------------------------------------------------
+
+local function die(reason: string)
+	if not alive or won then
+		return
+	end
+	alive = false
+	hud:banner(reason, Color3.fromRGB(255, 90, 80), Config.RESPAWN_TIME, "Back to your last checkpoint...")
+	hud:flash(Color3.fromRGB(255, 40, 40), 0.45)
+	hud:setDanger(nil, Config.KAIJU_DANGER_GAP)
+	shake = math.max(shake, 1)
+	if kaiju.state ~= "Chomp" then
+		kaiju:idle()
+	end
+	if humanoid then
+		humanoid.WalkSpeed = 0
+	end
+	RequestDeath:FireServer()
+end
+
+local function confetti(center: Vector3)
+	local colors = {
+		Color3.fromRGB(255, 90, 90),
+		Color3.fromRGB(255, 210, 70),
+		Color3.fromRGB(110, 220, 120),
+		Color3.fromRGB(100, 180, 255),
+		Color3.fromRGB(220, 120, 255),
+	}
+	for i = 1, 40 do
+		local bit = Instance.new("Part")
+		bit.Size = Vector3.new(0.5, 0.5, 0.1)
+		bit.Color = colors[(i % #colors) + 1]
+		bit.Material = Enum.Material.Neon
+		bit.CanCollide = false
+		bit.CanQuery = false
+		bit.CanTouch = false
+		bit.CFrame = CFrame.new(center + Vector3.new(math.random(-6, 6), math.random(0, 4), math.random(-2, 2)))
+			* CFrame.Angles(math.random() * 6, math.random() * 6, math.random() * 6)
+		bit.Parent = localFolder
+		bit.AssemblyLinearVelocity = Vector3.new(math.random(-25, 25), math.random(45, 80), math.random(-10, 10))
+		bit.AssemblyAngularVelocity = Vector3.new(math.random(-10, 10), math.random(-10, 10), math.random(-10, 10))
+		Debris:AddItem(bit, 4)
+	end
+end
+
+local function celebrate(info: Hud.WinInfo)
+	won = true
+	finalTime = info.time
+	kaiju:defeated()
+	hud:setDanger(nil, Config.KAIJU_DANGER_GAP)
+	hud:banner("HOME SWEET HOME!", Color3.fromRGB(255, 220, 90), 2.5, "GRONK can't get you here!")
+	play("Win")
+	if controls then
+		controls:Disable()
+	end
+	if door then
+		door.Color = Color3.fromRGB(25, 18, 12) -- the door swings open
+	end
+
+	local myCharacter, myHumanoid, myRoot = character, humanoid, root
+	if myHumanoid and myRoot then
+		myHumanoid.WalkSpeed = Config.WALK_SPEED * 0.6
+		myHumanoid:MoveTo(Vector3.new(GOAL_X, myRoot.Position.Y, -5.2))
+		confetti(myRoot.Position + Vector3.new(0, 6, 0))
+	end
+
+	task.delay(1.4, function()
+		if not won then
+			return
+		end
+		-- Step inside: hide the character locally.
+		if myCharacter then
+			for _, d in myCharacter:GetDescendants() do
+				if d:IsA("BasePart") or d:IsA("Decal") then
+					d.LocalTransparencyModifier = 1
+				end
+			end
+		end
+		hud:showWin(info, function()
+			hud:hideWin()
+			RequestRestart:FireServer()
+		end)
+	end)
+end
+
+--------------------------------------------------------------------------------
+-- The kaiju and the obstacles
+--------------------------------------------------------------------------------
+
+kaiju = Kaiju.new(localFolder, {
+	onStomp = function(strength: number)
+		shake = math.max(shake, strength * 0.75)
+		play("Stomp", 0.25 + 0.5 * strength)
+	end,
+	onRoar = function()
+		play("Roar")
+		shake = math.max(shake, 0.6)
+		if alive and not won and kaiju.state == "Chase" then
+			hud:banner("RUN!!", Color3.fromRGB(255, 150, 60), 1.1, "GRONK is awake!")
+		end
+	end,
+	onFire = function()
+		play("Fireball")
+	end,
+	onCaught = function()
+		shake = 1.6
+		die("GRONK caught you!")
+	end,
+	onFireballHit = function()
+		if not alive or won then
+			return
+		end
+		slowUntil = os.clock() + Config.FIREBALL_SLOW_TIME
+		shake = math.max(shake, 0.8)
+		hud:flash(Color3.fromRGB(255, 140, 40), 0.55)
+		hud:banner("SCORCHED!", Color3.fromRGB(255, 150, 60), 0.9, "Fireball hit! You're slowed down!")
+		if root then
+			local fire = Instance.new("Fire")
+			fire.Size = 4
+			fire.Parent = root
+			Debris:AddItem(fire, Config.FIREBALL_SLOW_TIME)
+		end
+	end,
+})
+kaiju:setGoalX(GOAL_X)
+
+local obstacles = Obstacles.new(localFolder, {
+	onDeath = function(reason: string)
+		die(reason)
+	end,
+	onCoin = function(kind: string, id: number)
+		runCoins += 1
+		hud:setCoins(runCoins)
+		Collected:FireServer(kind, id)
+		play("Coin", 0.5)
+	end,
+	onBoost = function()
+		boostUntil = os.clock() + Config.SPEED_BOOST_TIME
+		hud:banner("SPEED BOOTS!", Color3.fromRGB(120, 230, 255), 1.2, "Run, run, run!")
+		if root then
+			local sparkles = Instance.new("Sparkles")
+			sparkles.SparkleColor = Color3.fromRGB(120, 230, 255)
+			sparkles.Parent = root
+			Debris:AddItem(sparkles, Config.SPEED_BOOST_TIME)
+		end
+	end,
+	onSpring = function()
+		noJumpCutUntil = os.clock() + 0.4
+		jumpCutAllowed = false
+		play("Spring")
+	end,
+	onStomp = function()
+		noJumpCutUntil = os.clock() + 0.4
+		jumpCutAllowed = false
+		play("Stomp", 0.4)
+	end,
+})
+
+--------------------------------------------------------------------------------
+-- Character lifecycle
+--------------------------------------------------------------------------------
+
+local function onCharacterAdded(newCharacter: Model)
+	lifeId += 1
+	local myLife = lifeId
+	local hum = newCharacter:WaitForChild("Humanoid") :: Humanoid
+	local hrp = newCharacter:WaitForChild("HumanoidRootPart") :: BasePart
+	if myLife ~= lifeId then
+		return
+	end
+
+	character, humanoid, root = newCharacter, hum, hrp
+	alive = true
+	won = player:GetAttribute("Won") == true
+	boostUntil, slowUntil = 0, 0
+	hum.UseJumpPower = true
+	hum.JumpPower = Config.JUMP_POWER
+	hum.WalkSpeed = Config.WALK_SPEED
+	if controls then
+		controls:Enable()
+	end
+	snapCamera = true
+
+	obstacles:resetLife()
+	local checkpointX = player:GetAttribute("CheckpointX") or START_X
+	kaiju:reset(checkpointX - Config.KAIJU_START_GAP)
+	hud:countdown(Config.KAIJU_GRACE_TIME)
+
+	hum.StateChanged:Connect(function(_, new)
+		if new == Enum.HumanoidStateType.Jumping then
+			jumpCutAllowed = os.clock() > noJumpCutUntil
+			play("Jump", 0.35)
+		end
+	end)
+	hum.Died:Connect(function()
+		if myLife == lifeId and alive then
+			-- Died some other way (e.g. reset from the menu)
+			alive = false
+			hud:banner("Ouch!", Color3.fromRGB(255, 90, 80), Config.RESPAWN_TIME)
+			kaiju:idle()
+		end
+	end)
+end
+
+player.CharacterAdded:Connect(onCharacterAdded)
+if player.Character then
+	task.spawn(onCharacterAdded, player.Character)
+end
+
+RunEvent.OnClientEvent:Connect(function(kind: string, data: any)
+	if kind == "Checkpoint" then
+		hud:banner("CHECKPOINT!", Color3.fromRGB(110, 230, 120), 1.4, "You'll come back here if you get caught")
+		obstacles:markCheckpoint(data)
+		play("Coin", 0.8)
+	elseif kind == "Win" then
+		celebrate(data)
+	elseif kind == "RunReset" then
+		won = false
+		finalTime = nil
+		runCoins = 0
+		hud:setCoins(0)
+		hud:hideWin()
+		obstacles:resetRun()
+		obstacles:resetCheckpointColors()
+		if door and doorColor then
+			door.Color = doorColor
+		end
+	elseif kind == "Announce" then
+		hud:announce(data)
+	end
+end)
+
+--------------------------------------------------------------------------------
+-- Game loop
+--------------------------------------------------------------------------------
+
+-- Before physics: move platforms, keep the player on the lane, check hits, move the kaiju.
+RunService.Stepped:Connect(function(_, dt)
+	local serverTime = Workspace:GetServerTimeNow()
+	local info = nil
+	if character and humanoid and root and root.Parent then
+		info = { character = character, root = root, humanoid = humanoid, alive = alive }
+	end
+	obstacles:animate(dt, serverTime, info)
+
+	if not info then
+		kaiju:update(dt, { x = camX, y = 0, velX = 0, alive = false, root = nil })
+		return
+	end
+
+	local hrp = info.root
+	local hum = info.humanoid
+	local pos = hrp.Position
+	local vel = hrp.AssemblyLinearVelocity
+
+	if alive and not won then
+		-- Stay on the lane
+		if math.abs(pos.Z - LANE_Z) > 0.01 then
+			hrp.CFrame = hrp.CFrame + Vector3.new(0, 0, LANE_Z - pos.Z)
+		end
+		if math.abs(vel.Z) > 0.01 then
+			vel = Vector3.new(vel.X, vel.Y, 0)
+			hrp.AssemblyLinearVelocity = vel
+		end
+
+		-- Let go of jump early for a short hop
+		if jumpCutAllowed then
+			if vel.Y <= 0 then
+				jumpCutAllowed = false
+			elseif not jumpHeld() then
+				jumpCutAllowed = false
+				hrp.AssemblyLinearVelocity = Vector3.new(vel.X, vel.Y * Config.JUMP_CUT_MULTIPLIER, 0)
+			end
+		end
+
+		-- Power-ups, fireball slowdown, and freezing in the kaiju's jaws
+		local now = os.clock()
+		local speed = Config.WALK_SPEED
+		if now < slowUntil then
+			speed = Config.FIREBALL_SLOW_SPEED
+		elseif now < boostUntil then
+			speed = Config.SPEED_BOOST_SPEED
+		end
+		if kaiju.state == "Chomp" then
+			speed = 0
+		end
+		hum.WalkSpeed = speed
+
+		obstacles:checkPlayer(dt, info)
+		if pos.Y < -30 then
+			die("You fell!")
+		end
+	end
+
+	kaiju:update(dt, { x = pos.X, y = pos.Y, velX = vel.X, alive = alive and not won, root = hrp })
+end)
+
+-- Camera and HUD
+local function approach(current: number, target: number, rate: number, dt: number): number
+	return current + (target - current) * (1 - math.exp(-rate * dt))
+end
+
+RunService:BindToRenderStep("KaijuDashCamera", Enum.RenderPriority.Camera.Value + 1, function(dt)
+	local camera = Workspace.CurrentCamera
+	camera.CameraType = Enum.CameraType.Scriptable
+
+	local targetX, targetY = camX, camY
+	if root and root.Parent then
+		local p = root.Position
+		local v = root.AssemblyLinearVelocity
+		lookAhead =
+			approach(lookAhead, math.clamp(v.X * 0.35, -Config.CAMERA_LOOK_AHEAD, Config.CAMERA_LOOK_AHEAD), 2, dt)
+		targetX = p.X + lookAhead
+		targetY = math.max(p.Y, 3)
+	end
+	if snapCamera and root then
+		camX, camY = targetX, targetY
+		snapCamera = false
+	else
+		camX = approach(camX, targetX, 7, dt)
+		camY = approach(camY, targetY, 3.5, dt)
+	end
+
+	local gap = kaiju:getGap(root and root.Position.X or camX)
+	local chasing = alive and not won and (kaiju.state == "Chase" or kaiju.state == "Chomp")
+	local danger = chasing and math.clamp(1 - (gap - 5) / 60, 0, 1) or 0
+	zoom = approach(zoom, Config.CAMERA_DISTANCE + danger * 10, 2, dt)
+
+	shake = math.max(0, shake - dt * 2.2)
+	local amount = shake * shake * 1.3
+	local jitter = Vector3.new((math.random() - 0.5) * amount, (math.random() - 0.5) * amount, 0)
+	local eye = Vector3.new(camX, camY + Config.CAMERA_HEIGHT, LANE_Z + zoom) + jitter
+	local focus = Vector3.new(camX, camY + Config.CAMERA_FOCUS_HEIGHT, LANE_Z) + jitter * 0.5
+	camera.CFrame = CFrame.lookAt(eye, focus)
+	camera.FieldOfView = Config.CAMERA_FOV
+
+	-- HUD
+	if finalTime then
+		hud:setTimer(finalTime)
+	else
+		local start = player:GetAttribute("RunStart")
+		if typeof(start) == "number" then
+			hud:setTimer(Workspace:GetServerTimeNow() - start)
+		end
+	end
+	local span = GOAL_X - START_X
+	local playerX = root and root.Position.X or camX
+	hud:setProgress((playerX - START_X) / span, (kaiju.mouthPosition.X - START_X) / span)
+	if chasing then
+		hud:setDanger(gap, Config.KAIJU_DANGER_GAP)
+	else
+		hud:setDanger(nil, Config.KAIJU_DANGER_GAP)
+	end
+
+	local now = os.clock()
+	if alive and now < slowUntil then
+		hud:setBoost("🔥 SCORCHED!")
+	elseif alive and now < boostUntil then
+		hud:setBoost(string.format("⚡ SPEED BOOTS %ds", math.ceil(boostUntil - now)))
+	else
+		hud:setBoost("")
+	end
+end)
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="16">
+          <Properties>
+            <string name="Name">Hud</string>
+            <string name="Source"><![CDATA[-- Hud
+-- All on-screen UI, built in code: timer, coins, a progress bar showing you, the kaiju and home,
+-- a danger meter with a red screen edge, pop-up banners and the "You made it home!" screen.
+
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+
+local Hud = {}
+Hud.__index = Hud
+
+local FONT = Enum.Font.FredokaOne
+local WHITE = Color3.new(1, 1, 1)
+
+local function create(className: string, props: { [string]: any }, parent: Instance?): any
+	local inst = Instance.new(className) :: any
+	for key, value in props do
+		inst[key] = value
+	end
+	if parent then
+		inst.Parent = parent
+	end
+	return inst
+end
+
+local function stroke(parent: Instance, thickness: number?, color: Color3?)
+	return create("UIStroke", {
+		Thickness = thickness or 2.5,
+		Color = color or Color3.fromRGB(30, 20, 40),
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual,
+	}, parent)
+end
+
+local function corner(parent: Instance, radius: number?)
+	return create("UICorner", { CornerRadius = UDim.new(0, radius or 10) }, parent)
+end
+
+local function label(props: { [string]: any }, parent: Instance)
+	local l = create("TextLabel", {
+		BackgroundTransparency = 1,
+		Font = FONT,
+		TextColor3 = WHITE,
+		TextScaled = true,
+	}, parent)
+	for key, value in props do
+		l[key] = value
+	end
+	stroke(l)
+	return l
+end
+
+export type WinInfo = {
+	time: number,
+	best: number?,
+	newBest: boolean,
+	coins: number,
+	deaths: number,
+}
+
+function Hud.formatTime(seconds: number): string
+	local minutes = math.floor(seconds / 60)
+	return string.format("%d:%05.2f", minutes, seconds - minutes * 60)
+end
+
+function Hud.new(player: Player)
+	local self = setmetatable({}, Hud)
+	local playerGui = player:WaitForChild("PlayerGui")
+
+	local old = playerGui:FindFirstChild("KaijuDashHud")
+	if old then
+		old:Destroy()
+	end
+
+	local gui = create("ScreenGui", {
+		Name = "KaijuDashHud",
+		ResetOnSpawn = false,
+		IgnoreGuiInset = true,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	}, playerGui)
+	self.gui = gui
+
+	-- Red danger edge (drawn first so everything else sits on top). A UIStroke is drawn outside its
+	-- frame, so the frame is inset by the stroke thickness to keep the glow on screen.
+	local vignette = create("Frame", {
+		Name = "Danger",
+		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(50, 50),
+		Size = UDim2.new(1, -100, 1, -100),
+	}, gui)
+	self.vignetteStroke = create("UIStroke", {
+		Color = Color3.fromRGB(255, 30, 30),
+		Thickness = 50,
+		Transparency = 1,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+		LineJoinMode = Enum.LineJoinMode.Round,
+	}, vignette)
+
+	-- Full screen flash (hits, catches)
+	self.flashFrame = create("Frame", {
+		Name = "Flash",
+		BackgroundColor3 = WHITE,
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Size = UDim2.fromScale(1, 1),
+	}, gui)
+
+	-- Top centre: timer + progress bar
+	local top = create("Frame", {
+		Name = "Top",
+		BackgroundTransparency = 1,
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0, 46),
+		Size = UDim2.new(0.5, 0, 0, 80),
+	}, gui)
+	create("UISizeConstraint", { MaxSize = Vector2.new(620, 80), MinSize = Vector2.new(260, 0) }, top)
+	self.timerLabel = label({
+		Name = "Timer",
+		Size = UDim2.new(1, 0, 0, 34),
+		Text = "0:00.00",
+	}, top)
+
+	local bar = create("Frame", {
+		Name = "Progress",
+		BackgroundColor3 = Color3.fromRGB(30, 30, 45),
+		BackgroundTransparency = 0.25,
+		Position = UDim2.new(0, 0, 0, 46),
+		Size = UDim2.new(1, -30, 0, 14),
+	}, top)
+	corner(bar, 7)
+	stroke(bar, 2)
+	self.progressFill = create("Frame", {
+		BackgroundColor3 = Color3.fromRGB(110, 220, 120),
+		BorderSizePixel = 0,
+		Size = UDim2.fromScale(0, 1),
+	}, bar)
+	corner(self.progressFill, 7)
+	self.kaijuFill = create("Frame", {
+		BackgroundColor3 = Color3.fromRGB(230, 60, 50),
+		BackgroundTransparency = 0.2,
+		BorderSizePixel = 0,
+		Size = UDim2.fromScale(0, 1),
+		ZIndex = 2,
+	}, bar)
+	corner(self.kaijuFill, 7)
+	self.playerMarker = label({
+		Text = "🏃",
+		AnchorPoint = Vector2.new(0.5, 1),
+		Size = UDim2.fromOffset(26, 26),
+		Position = UDim2.fromScale(0, 0.2),
+		ZIndex = 3,
+	}, bar)
+	self.kaijuMarker = label({
+		Text = "🦖",
+		AnchorPoint = Vector2.new(0.5, 1),
+		Size = UDim2.fromOffset(28, 28),
+		Position = UDim2.fromScale(0, 0.2),
+		ZIndex = 3,
+	}, bar)
+	label({
+		Text = "🏠",
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(1, 4, 0.5, 0),
+		Size = UDim2.fromOffset(26, 26),
+	}, bar)
+
+	-- Top left: coins
+	local coinBox = create("Frame", {
+		Name = "Coins",
+		BackgroundColor3 = Color3.fromRGB(30, 30, 45),
+		BackgroundTransparency = 0.35,
+		Position = UDim2.new(0, 16, 0, 56),
+		Size = UDim2.fromOffset(120, 40),
+	}, gui)
+	corner(coinBox, 12)
+	self.coinLabel = label({
+		Text = "🪙 0",
+		Size = UDim2.new(1, -16, 1, -8),
+		Position = UDim2.fromOffset(8, 4),
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextColor3 = Color3.fromRGB(255, 220, 80),
+	}, coinBox)
+
+	-- Bottom centre: how close is the kaiju?
+	self.dangerLabel = label({
+		Name = "DangerText",
+		AnchorPoint = Vector2.new(0.5, 1),
+		Position = UDim2.new(0.5, 0, 1, -24),
+		Size = UDim2.fromOffset(360, 36),
+		Text = "",
+		TextColor3 = Color3.fromRGB(255, 230, 230),
+	}, gui)
+
+	-- Bottom left: controls help
+	local isTouch = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+	self.helpLabel = label({
+		Name = "Help",
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.new(0, 16, 1, -16),
+		Size = UDim2.fromOffset(340, 22),
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTransparency = 0.15,
+		Text = isTouch and "Stick: run   •   Button: jump"
+			or "A / D or ← / →: run   •   Space: jump (hold = higher)",
+	}, gui)
+
+	-- Top right: power-up and announcements
+	self.boostLabel = label({
+		Name = "Boost",
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -16, 0, 56),
+		Size = UDim2.fromOffset(220, 30),
+		Text = "",
+		TextColor3 = Color3.fromRGB(120, 230, 255),
+		TextXAlignment = Enum.TextXAlignment.Right,
+	}, gui)
+	self.announceLabel = label({
+		Name = "Announce",
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -16, 0, 92),
+		Size = UDim2.fromOffset(360, 24),
+		Text = "",
+		TextXAlignment = Enum.TextXAlignment.Right,
+		TextTransparency = 1,
+	}, gui)
+
+	-- Centre banner
+	self.banner = label({
+		Name = "Banner",
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.36),
+		Size = UDim2.fromScale(0.7, 0.13),
+		Text = "",
+		TextTransparency = 1,
+	}, gui)
+	self.bannerStroke = self.banner:FindFirstChildOfClass("UIStroke")
+	self.bannerStroke.Thickness = 4
+	self.bannerStroke.Transparency = 1
+	self.bannerScale = create("UIScale", { Scale = 1 }, self.banner)
+	self.subBanner = label({
+		Name = "SubBanner",
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.45),
+		Size = UDim2.fromScale(0.6, 0.05),
+		Text = "",
+		TextTransparency = 1,
+	}, gui)
+	self.subStroke = self.subBanner:FindFirstChildOfClass("UIStroke")
+	self.subStroke.Transparency = 1
+	self.bannerToken = 0
+
+	-- Win screen
+	local win = create("Frame", {
+		Name = "WinScreen",
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.55),
+		Size = UDim2.fromOffset(420, 330),
+		BackgroundColor3 = Color3.fromRGB(40, 36, 70),
+		BackgroundTransparency = 0.1,
+		Visible = false,
+	}, gui)
+	corner(win, 20)
+	stroke(win, 4, Color3.fromRGB(255, 210, 80))
+	create("UIScale", { Name = "Scale", Scale = 1 }, win)
+	label({
+		Text = "🏠 YOU MADE IT HOME! 🏠",
+		Position = UDim2.fromOffset(20, 18),
+		Size = UDim2.new(1, -40, 0, 44),
+		TextColor3 = Color3.fromRGB(255, 220, 90),
+	}, win)
+	self.winTime = label({
+		Text = "",
+		Position = UDim2.fromOffset(20, 76),
+		Size = UDim2.new(1, -40, 0, 40),
+	}, win)
+	self.winBest = label({
+		Text = "",
+		Position = UDim2.fromOffset(20, 122),
+		Size = UDim2.new(1, -40, 0, 28),
+		TextColor3 = Color3.fromRGB(150, 230, 255),
+	}, win)
+	self.winStats = label({
+		Text = "",
+		Position = UDim2.fromOffset(20, 160),
+		Size = UDim2.new(1, -40, 0, 26),
+		TextColor3 = Color3.fromRGB(230, 230, 230),
+	}, win)
+	self.playAgain = create("TextButton", {
+		Name = "PlayAgain",
+		AnchorPoint = Vector2.new(0.5, 1),
+		Position = UDim2.new(0.5, 0, 1, -24),
+		Size = UDim2.fromOffset(240, 64),
+		BackgroundColor3 = Color3.fromRGB(90, 200, 100),
+		Font = FONT,
+		Text = "RUN AGAIN!",
+		TextColor3 = WHITE,
+		TextScaled = true,
+		AutoButtonColor = true,
+	}, win)
+	corner(self.playAgain, 14)
+	stroke(self.playAgain, 3)
+	create("UIPadding", {
+		PaddingTop = UDim.new(0, 10),
+		PaddingBottom = UDim.new(0, 10),
+		PaddingLeft = UDim.new(0, 10),
+		PaddingRight = UDim.new(0, 10),
+	}, self.playAgain)
+	self.winFrame = win
+	self.onPlayAgain = nil :: (() -> ())?
+	self.playAgain.Activated:Connect(function()
+		if self.onPlayAgain then
+			local callback = self.onPlayAgain
+			self.onPlayAgain = nil
+			callback()
+		end
+	end)
+
+	return self
+end
+
+function Hud:setTimer(seconds: number)
+	self.timerLabel.Text = Hud.formatTime(math.max(0, seconds))
+end
+
+function Hud:setCoins(count: number)
+	self.coinLabel.Text = "🪙 " .. tostring(count)
+end
+
+-- Fractions of the way from start (0) to home (1).
+function Hud:setProgress(playerFrac: number, kaijuFrac: number)
+	playerFrac = math.clamp(playerFrac, 0, 1)
+	kaijuFrac = math.clamp(kaijuFrac, 0, 1)
+	self.progressFill.Size = UDim2.fromScale(playerFrac, 1)
+	self.kaijuFill.Size = UDim2.fromScale(kaijuFrac, 1)
+	self.playerMarker.Position = UDim2.fromScale(playerFrac, 0.2)
+	self.kaijuMarker.Position = UDim2.fromScale(kaijuFrac, 0.2)
+end
+
+-- gap = studs between the kaiju's jaws and the player (nil hides the meter).
+function Hud:setDanger(gap: number?, dangerGap: number)
+	if not gap then
+		self.dangerLabel.Text = ""
+		self.vignetteStroke.Transparency = 1
+		return
+	end
+	local studs = math.max(0, math.floor(gap))
+	local danger = math.clamp(1 - (gap - 4) / (dangerGap * 1.6), 0, 1)
+	if gap < dangerGap then
+		self.dangerLabel.Text = string.format("⚠️ KAIJU IS %d STUDS BEHIND YOU! ⚠️", studs)
+		self.dangerLabel.TextColor3 = Color3.fromRGB(255, 110, 110)
+	else
+		self.dangerLabel.Text = string.format("🦖 Kaiju: %d studs behind", studs)
+		self.dangerLabel.TextColor3 = Color3.fromRGB(255, 235, 235)
+	end
+	local pulse = 0.5 + 0.5 * math.sin(os.clock() * (6 + danger * 10))
+	self.vignetteStroke.Transparency = 1 - danger * (0.55 + 0.3 * pulse)
+end
+
+function Hud:banner(text: string, color: Color3?, duration: number?, sub: string?)
+	self.bannerToken += 1
+	local token = self.bannerToken
+	self.banner.Text = text
+	self.banner.TextColor3 = color or WHITE
+	self.banner.TextTransparency = 0
+	self.bannerStroke.Transparency = 0
+	self.subBanner.Text = sub or ""
+	self.subBanner.TextTransparency = sub and 0 or 1
+	self.subStroke.Transparency = sub and 0 or 1
+	self.bannerScale.Scale = 1.6
+	TweenService
+		:Create(self.bannerScale, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 })
+		:Play()
+
+	task.delay(duration or 1.6, function()
+		if self.bannerToken ~= token then
+			return
+		end
+		local info = TweenInfo.new(0.4)
+		TweenService:Create(self.banner, info, { TextTransparency = 1 }):Play()
+		TweenService:Create(self.bannerStroke, info, { Transparency = 1 }):Play()
+		TweenService:Create(self.subBanner, info, { TextTransparency = 1 }):Play()
+		TweenService:Create(self.subStroke, info, { Transparency = 1 }):Play()
+	end)
+end
+
+-- Shows 3, 2, 1, RUN! over `seconds`.
+function Hud:countdown(seconds: number)
+	local steps = math.max(1, math.floor(seconds))
+	local step = seconds / steps
+	for i = steps, 1, -1 do
+		task.delay((steps - i) * step, function()
+			self:banner(
+				tostring(i),
+				Color3.fromRGB(255, 230, 120),
+				step * 0.8,
+				i == steps and "Get a head start!" or nil
+			)
+		end)
+	end
+end
+
+function Hud:flash(color: Color3, strength: number?)
+	self.flashFrame.BackgroundColor3 = color
+	self.flashFrame.BackgroundTransparency = 1 - (strength or 0.5)
+	TweenService:Create(self.flashFrame, TweenInfo.new(0.5), { BackgroundTransparency = 1 }):Play()
+end
+
+function Hud:setBoost(text: string)
+	self.boostLabel.Text = text
+end
+
+function Hud:announce(text: string)
+	self.announceLabel.Text = text
+	self.announceLabel.TextTransparency = 0
+	TweenService:Create(
+		self.announceLabel,
+		TweenInfo.new(1, Enum.EasingStyle.Linear, Enum.EasingDirection.In, 0, false, 4),
+		{ TextTransparency = 1 }
+	):Play()
+end
+
+function Hud:showWin(info: WinInfo, onPlayAgain: () -> ())
+	self.winTime.Text = "Time: " .. Hud.formatTime(info.time)
+	if info.newBest then
+		self.winBest.Text = "⭐ NEW BEST TIME! ⭐"
+	else
+		self.winBest.Text = "Best: " .. (info.best and Hud.formatTime(info.best) or "--")
+	end
+	self.winStats.Text = string.format("🪙 %d coins   •   💀 %d tries", info.coins, info.deaths)
+	self.onPlayAgain = onPlayAgain
+	self.winFrame.Visible = true
+	local scale = self.winFrame:FindFirstChild("Scale") :: UIScale
+	scale.Scale = 0.3
+	TweenService:Create(scale, TweenInfo.new(0.45, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 })
+		:Play()
+end
+
+function Hud:hideWin()
+	self.winFrame.Visible = false
+	self.onPlayAgain = nil
+end
+
+return Hud
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="17">
+          <Properties>
+            <string name="Name">Kaiju</string>
+            <string name="Source"><![CDATA[-- Kaiju
+-- GRONK, the giant lizard that wants to eat you. Built from plain Parts on the client and animated
+-- with simple "bones" (body, head, jaw, two legs, six tail segments).
+--
+-- It walks along the street behind the lane (Config.KAIJU_Z), speeds up over time, sprints if you
+-- get too far ahead, and every few seconds its back plates glow and it spits a fireball at you.
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
+
+local Config = require(ReplicatedStorage:WaitForChild("KaijuDash"):WaitForChild("Config"))
+
+local S = Config.KAIJU_SCALE
+
+local SKIN = Color3.fromRGB(58, 82, 64)
+local SKIN_DARK = Color3.fromRGB(38, 56, 44)
+local BELLY = Color3.fromRGB(132, 140, 104)
+local PLATE_IDLE = Color3.fromRGB(214, 206, 180)
+local PLATE_GLOW = Color3.fromRGB(255, 150, 40)
+local EYE = Color3.fromRGB(255, 220, 60)
+local TOOTH = Color3.fromRGB(246, 242, 228)
+local FIRE = Color3.fromRGB(255, 110, 30)
+
+local TAIL = {
+	{ len = 7, h = 7 },
+	{ len = 6.5, h = 6 },
+	{ len = 6, h = 5 },
+	{ len = 5.5, h = 4 },
+	{ len = 5, h = 3.2 },
+	{ len = 4.5, h = 2.4 },
+}
+
+type Callbacks = {
+	onStomp: ((strength: number) -> ())?,
+	onRoar: (() -> ())?,
+	onFire: (() -> ())?,
+	onCaught: (() -> ())?,
+	onFireballHit: (() -> ())?,
+}
+
+export type Target = {
+	x: number,
+	y: number,
+	velX: number,
+	alive: boolean,
+	root: BasePart?,
+}
+
+local Kaiju = {}
+Kaiju.__index = Kaiju
+
+local function newPiece(
+	parent: Instance,
+	shape: string,
+	size: Vector3,
+	color: Color3,
+	material: Enum.Material?
+): BasePart
+	local p: BasePart
+	if shape == "wedge" then
+		p = Instance.new("WedgePart")
+	else
+		p = Instance.new("Part")
+	end
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanQuery = false
+	p.CanTouch = false
+	p.Size = size
+	p.Color = color
+	p.Material = material or Enum.Material.SmoothPlastic
+	p.TopSurface = Enum.SurfaceType.Smooth
+	p.BottomSurface = Enum.SurfaceType.Smooth
+	if shape == "ball" then
+		local mesh = Instance.new("SpecialMesh")
+		mesh.MeshType = Enum.MeshType.Sphere
+		mesh.Parent = p
+	end
+	p.Parent = parent
+	return p
+end
+
+function Kaiju.new(parent: Instance, callbacks: Callbacks)
+	local self = setmetatable({}, Kaiju)
+	self.callbacks = callbacks
+	self.model = Instance.new("Model")
+	self.model.Name = "GRONK_the_Kaiju"
+	self.pieces = {} :: { { part: BasePart, bone: string, offset: CFrame } }
+	self.partList = {} :: { BasePart }
+	self.cfBuffer = {} :: { CFrame }
+	self.plates = {} :: { BasePart }
+	self.fireballs = {} :: { { part: BasePart, vel: Vector3, life: number } }
+	self.parent = parent
+
+	self.x = -100
+	self.speed = Config.KAIJU_BASE_SPEED
+	self.state = "Sleep" -- Sleep | Chase | Chomp | Idle | Defeated
+	self.stateTime = 0
+	self.chaseTime = 0
+	self.clock = 0
+	self.phase = 0
+	self.walkBlend = 0
+	self.bob = 0
+	self.lean = -0.22
+	self.headPitch = 0.12
+	self.jawOpen = 0.1
+	self.roarTime = 0
+	self.windup = 0
+	self.fireTimer = 0
+	self.caughtFired = false
+	self.goalX = math.huge
+	self.mouthPosition = Vector3.zero
+	self.mouthOffset = 24
+
+	self:_build()
+	self.model.Parent = parent
+	return self
+end
+
+-- Adds one body part. `pos` is in kaiju units (scaled by KAIJU_SCALE) relative to the bone pivot.
+function Kaiju:_add(
+	bone: string,
+	shape: string,
+	size: Vector3,
+	pos: Vector3,
+	color: Color3,
+	rot: CFrame?,
+	material: Enum.Material?
+): BasePart
+	local part = newPiece(self.model, shape, size * S, color, material)
+	part.Name = bone
+	table.insert(self.pieces, { part = part, bone = bone, offset = CFrame.new(pos * S) * (rot or CFrame.identity) })
+	table.insert(self.partList, part)
+	return part
+end
+
+function Kaiju:_build()
+	local V = Vector3.new
+	local skin = Enum.Material.Slate
+
+	-- Body (pivot at the hips)
+	self:_add("body", "ball", V(16, 22, 13), V(0, 9, 0), SKIN, nil, skin)
+	self:_add("body", "ball", V(8, 17, 10.5), V(4.6, 7, 0), BELLY)
+	self:_add("body", "ball", V(10, 9, 12), V(-3, 0, 0), SKIN_DARK, nil, skin) -- haunches
+	for _, side in { 1, -1 } do
+		self:_add("body", "ball", V(3.2, 7, 3.2), V(6.5, 12, 5.2 * side), SKIN, CFrame.Angles(0, 0, -0.7), skin)
+		self:_add("body", "ball", V(2.8, 2.2, 2.8), V(9.4, 9.6, 5.2 * side), SKIN_DARK)
+		for c = -1, 1 do
+			self:_add(
+				"body",
+				"block",
+				V(1.4, 0.5, 0.5),
+				V(10.9, 9.2, 5.2 * side + c * 0.8),
+				TOOTH,
+				CFrame.Angles(0, 0, -0.5)
+			)
+		end
+	end
+
+	-- Dorsal plates following the curve of the back (they glow before a fireball)
+	for i = 0, 7 do
+		local theta = math.rad(70 + i * 18)
+		local nx, ny = math.cos(theta), math.sin(theta)
+		local plateH = 6.2 - math.abs(i - 3) * 0.55
+		local pos = V(nx * 7.2 + nx * plateH * 0.25, 9 + ny * 10 + ny * plateH * 0.25, 0)
+		local plate =
+			self:_add("body", "ball", V(3.4, plateH, 1.1), pos, PLATE_IDLE, CFrame.Angles(0, 0, theta - math.pi / 2))
+		table.insert(self.plates, plate)
+	end
+
+	-- Head (pivot at the base of the neck)
+	self:_add("head", "ball", V(7.5, 9, 7.5), V(0.5, -1, 0), SKIN, nil, skin)
+	self:_add("head", "ball", V(9.5, 6.5, 7.2), V(5.5, 1.5, 0), SKIN, nil, skin)
+	self:_add("head", "ball", V(7.5, 4.2, 5.8), V(10.5, 0.6, 0), SKIN, nil, skin)
+	self:_add("head", "block", V(5.5, 1.4, 7.4), V(6.5, 3.9, 0), SKIN_DARK, CFrame.Angles(0, 0, -0.12), skin)
+	for _, side in { 1, -1 } do
+		self:_add("head", "ball", V(1.5, 1.3, 1.2), V(8, 3, 3.3 * side), EYE, nil, Enum.Material.Neon)
+		self:_add("head", "ball", V(0.6, 1.0, 0.4), V(8.2, 3, 3.85 * side), Color3.new(0, 0, 0))
+		for k = 0, 3 do
+			self:_add(
+				"head",
+				"wedge",
+				V(0.5, 1.3, 0.7),
+				V(8.4 + k * 1.3, -1.3, 2.3 * side),
+				TOOTH,
+				CFrame.Angles(math.pi, 0, 0)
+			)
+		end
+	end
+
+	-- Lower jaw (pivot at the hinge)
+	self:_add("jaw", "ball", V(10, 2.6, 5.4), V(5, -1.1, 0), BELLY)
+	for _, side in { 1, -1 } do
+		for k = 0, 3 do
+			self:_add("jaw", "wedge", V(0.5, 1.1, 0.7), V(4.6 + k * 1.4, 0.3, 2.0 * side), TOOTH)
+		end
+	end
+
+	-- Legs (pivot at the hip joint)
+	for _, leg in { "legNear", "legFar" } do
+		self:_add(leg, "ball", V(8, 10.5, 6.2), V(0.5, -3, 0), SKIN, nil, skin)
+		self:_add(leg, "ball", V(5.2, 8.5, 5.2), V(1, -9, 0), SKIN_DARK, nil, skin)
+		self:_add(leg, "ball", V(8.5, 3.2, 6), V(2.6, -12.4, 0), SKIN_DARK, nil, skin)
+		for c = -1, 1 do
+			self:_add(leg, "wedge", V(1, 1.2, 1.4), V(6.8, -13.4, c * 1.9), TOOTH, CFrame.Angles(0, math.rad(-90), 0))
+		end
+	end
+
+	-- Tail
+	for i, seg in TAIL do
+		local bone = "tail" .. i
+		self:_add(
+			bone,
+			"ball",
+			V(seg.len + 2.2, seg.h, seg.h),
+			Vector3.zero,
+			i % 2 == 0 and SKIN_DARK or SKIN,
+			nil,
+			skin
+		)
+		local plate = self:_add(
+			bone,
+			"ball",
+			V(seg.len * 0.45, seg.h * 0.7, 0.8),
+			V(0, seg.h * 0.55, 0),
+			PLATE_IDLE,
+			CFrame.Angles(0, 0, -0.25)
+		)
+		table.insert(self.plates, plate)
+	end
+
+	for i = 1, #self.partList do
+		self.cfBuffer[i] = CFrame.identity
+	end
+end
+
+local function approach(current: number, target: number, rate: number, dt: number): number
+	return current + (target - current) * math.min(1, rate * dt)
+end
+
+function Kaiju:_pose()
+	local root = CFrame.new(self.x, Config.KAIJU_GROUND_Y + self.bob, Config.KAIJU_Z)
+	local body = root * CFrame.new(0, 14 * S, 0) * CFrame.Angles(0, 0, self.lean)
+	local shake = self.roarTime > 0 and math.sin(self.clock * 40) * 0.04 or 0
+	local head = body * CFrame.new(6 * S, 18 * S, 0) * CFrame.Angles(0, shake, self.headPitch)
+	local jaw = head * CFrame.new(4 * S, -1 * S, 0) * CFrame.Angles(0, 0, -self.jawOpen)
+	local swing = math.sin(self.phase) * 0.45 * self.walkBlend
+
+	local bones: { [string]: CFrame } = {
+		body = body,
+		head = head,
+		jaw = jaw,
+		legNear = root * CFrame.new(-1 * S, 14 * S, 5.6 * S) * CFrame.Angles(0, 0, swing),
+		legFar = root * CFrame.new(-1 * S, 14 * S, -5.6 * S) * CFrame.Angles(0, 0, -swing),
+	}
+
+	local tail = body * CFrame.new(-6 * S, 2 * S, 0) * CFrame.Angles(0, 0, 0.45)
+	for i, seg in TAIL do
+		local curl = (i == 1 and 0 or 0.07) + math.sin(self.clock * 2.2 - i * 0.7) * 0.07
+		tail = tail * CFrame.Angles(0, 0, curl)
+		bones["tail" .. i] = tail * CFrame.new(-seg.len / 2 * S, 0, 0)
+		tail = tail * CFrame.new(-seg.len * S, 0, 0)
+	end
+
+	for i, piece in self.pieces do
+		self.cfBuffer[i] = bones[piece.bone] * piece.offset
+	end
+	Workspace:BulkMoveTo(self.partList, self.cfBuffer, Enum.BulkMoveMode.FireCFrameChanged)
+	self.mouthPosition = (head * CFrame.new(13 * S, -0.6 * S, 0)).Position
+end
+
+function Kaiju:_setGlow(amount: number)
+	local color = PLATE_IDLE:Lerp(PLATE_GLOW, amount)
+	local material = amount > 0.05 and Enum.Material.Neon or Enum.Material.SmoothPlastic
+	for _, plate in self.plates do
+		plate.Color = color
+		plate.Material = material
+	end
+end
+
+function Kaiju:_clearFireballs()
+	for _, fb in self.fireballs do
+		fb.part:Destroy()
+	end
+	table.clear(self.fireballs)
+end
+
+-- Put the kaiju to sleep so that its jaws sit at `mouthX`. It wakes after Config.KAIJU_GRACE_TIME.
+function Kaiju:reset(mouthX: number)
+	self.state = "Sleep"
+	self.stateTime = 0
+	self.chaseTime = 0
+	self.speed = Config.KAIJU_BASE_SPEED
+	self.walkBlend = 0
+	self.lean = -0.22
+	self.headPitch = 0.12
+	self.jawOpen = 0.1
+	self.roarTime = 0
+	self.windup = 0
+	self.caughtFired = false
+	self.fireTimer = Config.FIREBALL_MIN_INTERVAL
+	self:_setGlow(0)
+	self:_clearFireballs()
+
+	self.x = 0
+	self:_pose()
+	self.mouthOffset = self.mouthPosition.X - self.x
+	self.x = mouthX - self.mouthOffset
+	self:_pose()
+end
+
+function Kaiju:setGoalX(goalX: number)
+	self.goalX = goalX
+end
+
+function Kaiju:roar()
+	self.roarTime = 1.4
+	if self.callbacks.onRoar then
+		self.callbacks.onRoar()
+	end
+end
+
+-- The player died some other way: stand there looking smug.
+function Kaiju:idle()
+	if self.state ~= "Defeated" then
+		self.state = "Idle"
+		self.stateTime = 0
+		self.windup = 0
+		self:_setGlow(0)
+	end
+end
+
+-- The player made it home.
+function Kaiju:defeated()
+	self.state = "Defeated"
+	self.stateTime = 0
+	self.windup = 0
+	self:_setGlow(0)
+	self:roar()
+end
+
+function Kaiju:isChasing(): boolean
+	return self.state == "Chase"
+end
+
+function Kaiju:getGap(playerX: number): number
+	return playerX - self.mouthPosition.X
+end
+
+function Kaiju:_spitFireball(target: Target)
+	local from = self.mouthPosition
+	local lead = math.clamp(target.velX, -30, 30) * 0.55
+	local aim = Vector3.new(target.x + lead, target.y, Config.LANE_Z)
+	local dir = (aim - from).Unit
+
+	local ball = newPiece(self.parent, "ball", Vector3.new(3.4, 3.4, 3.4), FIRE, Enum.Material.Neon)
+	ball.Name = "Fireball"
+	ball.CastShadow = false
+	ball.Position = from
+	local core = newPiece(ball, "ball", Vector3.new(1.8, 1.8, 1.8), Color3.fromRGB(255, 240, 160), Enum.Material.Neon)
+	core.Position = from
+	core.Name = "Core"
+	local fire = Instance.new("Fire")
+	fire.Size = 7
+	fire.Heat = 2
+	fire.Color = FIRE
+	fire.SecondaryColor = Color3.fromRGB(255, 230, 120)
+	fire.Parent = ball
+	local light = Instance.new("PointLight")
+	light.Color = FIRE
+	light.Range = 16
+	light.Brightness = 3
+	light.Parent = ball
+
+	table.insert(self.fireballs, { part = ball, vel = dir * Config.FIREBALL_SPEED, life = 3.5 })
+	if self.callbacks.onFire then
+		self.callbacks.onFire()
+	end
+end
+
+function Kaiju:_updateFireballs(dt: number, target: Target)
+	for i = #self.fireballs, 1, -1 do
+		local fb = self.fireballs[i]
+		fb.life -= dt
+		local pos = fb.part.Position + fb.vel * dt
+		fb.part.Position = pos
+		local core = fb.part:FindFirstChild("Core") :: BasePart?
+		if core then
+			core.Position = pos
+		end
+
+		local hit = false
+		if target.alive and target.root then
+			hit = (target.root.Position - pos).Magnitude < Config.FIREBALL_HIT_RADIUS
+		end
+		if hit or fb.life <= 0 or pos.Z > Config.LANE_Z + 30 or pos.Y < -12 then
+			fb.part:Destroy()
+			table.remove(self.fireballs, i)
+			if hit and self.callbacks.onFireballHit then
+				self.callbacks.onFireballHit()
+			end
+		end
+	end
+end
+
+function Kaiju:update(dt: number, target: Target)
+	self.clock += dt
+	self.stateTime += dt
+	if self.roarTime > 0 then
+		self.roarTime -= dt
+	end
+
+	local moving = false
+	local leanTarget, pitchTarget, jawTarget = -0.22, 0.12, 0.15
+
+	if self.state == "Sleep" then
+		-- Breathing, waiting for the countdown
+		leanTarget, pitchTarget = -0.12, 0.05 + math.sin(self.clock * 2) * 0.04
+		jawTarget = 0.05
+		if self.stateTime >= Config.KAIJU_GRACE_TIME then
+			self.state = "Chase"
+			self.stateTime = 0
+			self:roar()
+		end
+	elseif self.state == "Chase" then
+		self.chaseTime += dt
+		local gap = target.x - self.mouthPosition.X
+		local wanted = math.min(Config.KAIJU_MAX_SPEED, Config.KAIJU_BASE_SPEED + Config.KAIJU_ACCEL * self.chaseTime)
+		if gap > Config.KAIJU_CATCHUP_GAP then
+			wanted = Config.KAIJU_CATCHUP_SPEED
+		end
+		self.speed = approach(self.speed, wanted, 1.5, dt)
+
+		local maxX = self.goalX - Config.KAIJU_STOP_BEFORE_HOME - self.mouthOffset
+		self.x = math.min(self.x + self.speed * dt, maxX)
+		moving = self.x < maxX
+
+		-- Fire breath
+		if self.windup > 0 then
+			self.windup += dt / Config.FIREBALL_WINDUP
+			pitchTarget, jawTarget = 0.35, 0.6
+			self:_setGlow(math.min(1, self.windup))
+			if self.windup >= 1 then
+				self.windup = 0
+				self:_setGlow(0)
+				self:_spitFireball(target)
+				self.jawOpen = 1.1
+			end
+		else
+			self.fireTimer -= dt
+			if self.fireTimer <= 0 and target.alive and gap > 12 and gap < 110 then
+				self.windup = 0.001
+				self.fireTimer = Config.FIREBALL_MIN_INTERVAL
+					+ math.random() * (Config.FIREBALL_MAX_INTERVAL - Config.FIREBALL_MIN_INTERVAL)
+			end
+		end
+
+		if target.alive and gap <= Config.KAIJU_CATCH_GAP then
+			self.state = "Chomp"
+			self.stateTime = 0
+			self.windup = 0
+			self:_setGlow(0)
+		elseif gap < Config.KAIJU_DANGER_GAP then
+			jawTarget = math.max(jawTarget, 0.5 + math.sin(self.clock * 9) * 0.25) -- snapping
+		end
+	elseif self.state == "Chomp" then
+		local t = self.stateTime
+		leanTarget = -0.6
+		pitchTarget = -0.7
+		jawTarget = t < 0.22 and 1.2 or 0
+		if t > 0.38 and not self.caughtFired then
+			self.caughtFired = true
+			if self.callbacks.onCaught then
+				self.callbacks.onCaught()
+			end
+		end
+		if t > 1.2 then
+			self.state = "Idle"
+			self.stateTime = 0
+			self:roar()
+		end
+	elseif self.state == "Idle" then
+		leanTarget, pitchTarget = -0.1, 0.2
+		jawTarget = 0.1
+	elseif self.state == "Defeated" then
+		leanTarget, pitchTarget = -0.05, 0.1
+		jawTarget = 0.2
+	end
+
+	if self.roarTime > 0 and self.state ~= "Chomp" then
+		leanTarget, pitchTarget, jawTarget = -0.02, 0.75, 1.15
+	end
+
+	-- Walk cycle; a footfall happens each time the legs reach the end of a stride.
+	self.walkBlend = approach(self.walkBlend, moving and 1 or 0, 4, dt)
+	if moving then
+		local before = math.cos(self.phase)
+		self.phase += dt * self.speed / (4.5 * S)
+		local after = math.cos(self.phase)
+		if (before > 0) ~= (after > 0) and self.callbacks.onStomp then
+			self.callbacks.onStomp(math.clamp(1 - math.abs(target.x - self.mouthPosition.X) / 140, 0.15, 1))
+		end
+	end
+	self.bob = (1 - math.abs(math.sin(self.phase))) * 0.9 * S * self.walkBlend
+
+	self.lean = approach(self.lean, leanTarget, 6, dt)
+	self.headPitch = approach(self.headPitch, pitchTarget, 8, dt)
+	self.jawOpen = approach(self.jawOpen, jawTarget, 14, dt)
+
+	self:_pose()
+	self:_updateFireballs(dt, target)
+end
+
+function Kaiju:destroy()
+	self:_clearFireballs()
+	self.model:Destroy()
+end
+
+return Kaiju
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="18">
+          <Properties>
+            <string name="Name">Obstacles</string>
+            <string name="Source"><![CDATA[-- Obstacles
+-- Brings the tagged course pieces to life for this player: spinning coins, "!" blocks, springs,
+-- moving and crumbling platforms, fire bars, patrolling crabs and deadly hazards.
+--
+-- Everything here runs on the client, so each player has their own crabs to stomp and their own
+-- platforms to crumble. Moving things are driven by the shared server clock so they stay in sync.
+
+local CollectionService = game:GetService("CollectionService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+local Workspace = game:GetService("Workspace")
+
+local Config = require(ReplicatedStorage:WaitForChild("KaijuDash"):WaitForChild("Config"))
+
+local USED_BLOCK = Color3.fromRGB(130, 96, 64)
+local FIRE = Color3.fromRGB(255, 120, 30)
+
+export type Callbacks = {
+	onDeath: (reason: string) -> (),
+	onCoin: (kind: string, id: number) -> (),
+	onBoost: () -> (),
+	onSpring: () -> (),
+	onStomp: () -> (),
+}
+
+export type PlayerInfo = {
+	character: Model,
+	root: BasePart,
+	humanoid: Humanoid,
+	alive: boolean,
+}
+
+local Obstacles = {}
+Obstacles.__index = Obstacles
+
+local function watchTag(tagName: string, callback: (Instance) -> ())
+	for _, inst in CollectionService:GetTagged(tagName) do
+		task.spawn(callback, inst)
+	end
+	CollectionService:GetInstanceAddedSignal(tagName):Connect(callback)
+end
+
+function Obstacles.new(localFolder: Instance, callbacks: Callbacks)
+	local self = setmetatable({}, Obstacles)
+	self.callbacks = callbacks
+	self.localFolder = localFolder
+	self.coins = {} :: { any }
+	self.blocks = {} :: { any }
+	self.springs = {} :: { [BasePart]: boolean }
+	self.platforms = {} :: { any }
+	self.platformByPart = {} :: { [BasePart]: any }
+	self.falling = {} :: { any }
+	self.fallingByPart = {} :: { [BasePart]: any }
+	self.fireBars = {} :: { any }
+	self.crabs = {} :: { any }
+	self.touchables = {} :: { BasePart }
+	self.overlapParams = OverlapParams.new()
+	self.overlapParams.FilterType = Enum.RaycastFilterType.Include
+	self.rayParams = RaycastParams.new()
+	self.rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	self.springCooldown = 0
+	self.hazardCooldown = 0
+
+	local function addTouchable(part: BasePart)
+		table.insert(self.touchables, part)
+		self.overlapParams.FilterDescendantsInstances = self.touchables
+	end
+
+	watchTag("Coin", function(inst)
+		local part = inst :: BasePart
+		table.insert(self.coins, {
+			part = part,
+			id = part:GetAttribute("CoinId"),
+			position = part.Position,
+			collected = false,
+			phase = part.Position.X * 0.15,
+		})
+		addTouchable(part)
+	end)
+
+	watchTag("Hazard", function(inst)
+		addTouchable(inst :: BasePart)
+	end)
+
+	watchTag("MysteryBlock", function(inst)
+		local part = inst :: BasePart
+		table.insert(self.blocks, {
+			part = part,
+			color = part.Color,
+			origin = part.CFrame,
+			used = false,
+		})
+	end)
+
+	watchTag("Spring", function(inst)
+		self.springs[inst :: BasePart] = true
+	end)
+
+	watchTag("MovingPlatform", function(inst)
+		local part = inst :: BasePart
+		local info = {
+			part = part,
+			origin = part:GetAttribute("Origin") or part.Position,
+			axis = part:GetAttribute("Axis") == "Y" and Vector3.yAxis or Vector3.xAxis,
+			distance = part:GetAttribute("Distance") or 6,
+			period = part:GetAttribute("Period") or 3,
+			phase = part:GetAttribute("Phase") or 0,
+			delta = Vector3.zero,
+		}
+		table.insert(self.platforms, info)
+		self.platformByPart[part] = info
+	end)
+
+	watchTag("FallingPlatform", function(inst)
+		local part = inst :: BasePart
+		local info = { part = part, origin = part.CFrame, state = "Idle", timer = 0, fallSpeed = 0 }
+		table.insert(self.falling, info)
+		self.fallingByPart[part] = info
+	end)
+
+	watchTag("FireBar", function(inst)
+		local block = inst :: BasePart
+		local count = block:GetAttribute("Balls") or 5
+		local balls = {}
+		for i = 1, count do
+			local ball = Instance.new("Part")
+			ball.Name = "FireBarBall"
+			ball.Shape = Enum.PartType.Ball
+			ball.Size = Vector3.new(1.7, 1.7, 1.7)
+			ball.Anchored = true
+			ball.CanCollide = false
+			ball.CanQuery = false
+			ball.CanTouch = false
+			ball.CastShadow = false
+			ball.Material = Enum.Material.Neon
+			ball.Color = i % 2 == 0 and FIRE or Color3.fromRGB(255, 200, 60)
+			ball.Parent = localFolder
+			if i == count then
+				local light = Instance.new("PointLight")
+				light.Color = FIRE
+				light.Range = 10
+				light.Parent = ball
+			end
+			table.insert(balls, ball)
+		end
+		table.insert(self.fireBars, {
+			block = block,
+			balls = balls,
+			speed = block:GetAttribute("Speed") or 1.5,
+			start = block:GetAttribute("StartAngle") or 0,
+			spacing = 1.7,
+			cframes = table.create(count, CFrame.identity),
+		})
+	end)
+
+	watchTag("Crab", function(inst)
+		local model = inst :: Model
+		local parts = {}
+		for _, d in model:GetDescendants() do
+			if d:IsA("BasePart") then
+				table.insert(parts, d)
+			end
+		end
+		table.insert(self.crabs, {
+			model = model,
+			parts = parts,
+			minX = model:GetAttribute("MinX"),
+			maxX = model:GetAttribute("MaxX"),
+			speed = model:GetAttribute("Speed") or 7,
+			baseY = model:GetAttribute("BaseY") or 1.3,
+			halfW = model:GetAttribute("HalfWidth") or 2.1,
+			halfH = model:GetAttribute("HalfHeight") or 1.2,
+			alive = true,
+			x = model:GetAttribute("MinX"),
+		})
+	end)
+
+	return self
+end
+
+--------------------------------------------------------------------------------
+-- Resets
+--------------------------------------------------------------------------------
+
+local function setCrabVisible(crab: any, visible: boolean)
+	for _, p in crab.parts do
+		p.Transparency = visible and 0 or 1
+	end
+end
+
+-- Called every time the player (re)spawns.
+function Obstacles:resetLife()
+	for _, crab in self.crabs do
+		crab.alive = true
+		setCrabVisible(crab, true)
+	end
+	for _, info in self.falling do
+		info.state = "Idle"
+		info.timer = 0
+		info.fallSpeed = 0
+		info.part.CFrame = info.origin
+		info.part.Transparency = 0
+		info.part.CanCollide = true
+	end
+end
+
+-- Called when a brand new run starts.
+function Obstacles:resetRun()
+	self:resetLife()
+	for _, coin in self.coins do
+		coin.collected = false
+		coin.part.Transparency = 0
+	end
+	for _, block in self.blocks do
+		block.used = false
+		block.part.Color = block.color
+		block.part.CFrame = block.origin
+		local gui = block.part:FindFirstChildOfClass("SurfaceGui")
+		if gui then
+			gui.Enabled = true
+		end
+	end
+end
+
+function Obstacles:markCheckpoint(index: number)
+	local level = Workspace:FindFirstChild("KaijuDashLevel")
+	local flag = level and level:FindFirstChild("Checkpoints") and level.Checkpoints:FindFirstChild("Flag" .. index)
+	if flag and flag:IsA("BasePart") then
+		flag.Color = Color3.fromRGB(80, 220, 100)
+	end
+	local spawn = level
+		and level:FindFirstChild("Checkpoints")
+		and level.Checkpoints:FindFirstChild("Checkpoint" .. index)
+	if spawn and spawn:IsA("BasePart") then
+		spawn.Color = Color3.fromRGB(80, 200, 255)
+	end
+end
+
+function Obstacles:resetCheckpointColors()
+	local level = Workspace:FindFirstChild("KaijuDashLevel")
+	local folder = level and level:FindFirstChild("Checkpoints")
+	if not folder then
+		return
+	end
+	for _, child in folder:GetChildren() do
+		if child:IsA("BasePart") then
+			if child.Name:match("^Flag") then
+				child.Color = Color3.fromRGB(220, 60, 60)
+			elseif child.Name:match("^Checkpoint%d") and child.Name ~= "Checkpoint1" then
+				child.Color = Color3.fromRGB(200, 200, 200)
+			end
+		end
+	end
+end
+
+--------------------------------------------------------------------------------
+-- Little effects
+--------------------------------------------------------------------------------
+
+function Obstacles:_popCoin(position: Vector3)
+	local coin = Instance.new("Part")
+	coin.Shape = Enum.PartType.Cylinder
+	coin.Size = Vector3.new(0.4, 2.2, 2.2)
+	coin.Anchored = true
+	coin.CanCollide = false
+	coin.CanQuery = false
+	coin.CanTouch = false
+	coin.Color = Color3.fromRGB(255, 208, 48)
+	coin.Material = Enum.Material.Metal
+	coin.CFrame = CFrame.new(position) * CFrame.Angles(0, math.rad(90), 0)
+	coin.Parent = self.localFolder
+	local info = TweenInfo.new(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+	TweenService:Create(coin, info, {
+		CFrame = CFrame.new(position + Vector3.new(0, 5, 0)) * CFrame.Angles(0, math.rad(90 + 720), 0),
+		Transparency = 1,
+	}):Play()
+	task.delay(0.6, function()
+		coin:Destroy()
+	end)
+end
+
+function Obstacles:_poof(position: Vector3, color: Color3)
+	for _ = 1, 6 do
+		local bit = Instance.new("Part")
+		bit.Size = Vector3.new(0.6, 0.6, 0.6)
+		bit.Anchored = true
+		bit.CanCollide = false
+		bit.CanQuery = false
+		bit.CanTouch = false
+		bit.Color = color
+		bit.Material = Enum.Material.SmoothPlastic
+		bit.Position = position
+		bit.Parent = self.localFolder
+		local dir = Vector3.new(math.random() * 2 - 1, math.random() * 1.5, math.random() * 2 - 1).Unit
+		TweenService:Create(
+			bit,
+			TweenInfo.new(0.45),
+			{ Position = position + dir * 3, Transparency = 1, Size = Vector3.new(0.1, 0.1, 0.1) }
+		):Play()
+		task.delay(0.5, function()
+			bit:Destroy()
+		end)
+	end
+end
+
+--------------------------------------------------------------------------------
+-- Per-frame update
+--------------------------------------------------------------------------------
+
+-- Animates everything that moves. Runs before physics every frame.
+function Obstacles:animate(dt: number, serverTime: number, info: PlayerInfo?)
+	-- Spinning coins
+	local coinParts, coinCFrames = {}, {}
+	for _, coin in self.coins do
+		if not coin.collected then
+			table.insert(coinParts, coin.part)
+			table.insert(
+				coinCFrames,
+				CFrame.new(coin.position + Vector3.new(0, math.sin(serverTime * 3 + coin.phase) * 0.25, 0))
+					* CFrame.Angles(0, serverTime * 3 + coin.phase, 0)
+					* CFrame.Angles(0, math.rad(90), 0)
+			)
+		end
+	end
+	if #coinParts > 0 then
+		Workspace:BulkMoveTo(coinParts, coinCFrames, Enum.BulkMoveMode.FireCFrameChanged)
+	end
+
+	-- Moving platforms
+	for _, p in self.platforms do
+		local w = 2 * math.pi / p.period
+		local offset = math.sin(serverTime * w + p.phase) * p.distance
+		local newPos = p.origin + p.axis * offset
+		p.delta = newPos - p.part.Position
+		p.part.CFrame = CFrame.new(newPos)
+	end
+
+	-- Fire bars
+	for _, bar in self.fireBars do
+		local angle = bar.start + serverTime * bar.speed
+		local dir = Vector3.new(math.cos(angle), math.sin(angle), 0)
+		local pivot = bar.block.Position
+		for i = 1, #bar.balls do
+			bar.cframes[i] = CFrame.new(pivot + dir * (i * bar.spacing) + Vector3.new(0, 0, 2.2))
+		end
+		bar.dir = dir
+		Workspace:BulkMoveTo(bar.balls, bar.cframes, Enum.BulkMoveMode.FireCFrameChanged)
+	end
+
+	-- Crabs scuttle back and forth
+	for _, crab in self.crabs do
+		local range = math.max(0.1, crab.maxX - crab.minX)
+		local travel = (serverTime * crab.speed) % (2 * range)
+		crab.x = crab.minX + (travel <= range and travel or 2 * range - travel)
+		if crab.alive then
+			local wobble = math.sin(serverTime * 14) * 0.06
+			crab.model:PivotTo(
+				CFrame.new(crab.x, crab.baseY + math.abs(math.sin(serverTime * 14)) * 0.15, 0)
+					* CFrame.Angles(0, 0, wobble)
+			)
+		end
+	end
+
+	-- Crumbling platforms
+	for _, f in self.falling do
+		if f.state == "Shaking" then
+			f.timer += dt
+			local jiggle = Vector3.new((math.random() - 0.5) * 0.3, (math.random() - 0.5) * 0.15, 0)
+			f.part.CFrame = f.origin + jiggle
+			if f.timer >= Config.FALLING_PLATFORM_DELAY then
+				f.state = "Falling"
+				f.timer = 0
+				f.part.CanCollide = false
+			end
+		elseif f.state == "Falling" then
+			f.timer += dt
+			f.fallSpeed += 80 * dt
+			f.part.CFrame = f.part.CFrame - Vector3.new(0, f.fallSpeed * dt, 0)
+			f.part.Transparency = math.min(1, f.timer / 1.2)
+			if f.timer > 1.2 then
+				f.state = "Gone"
+			end
+		end
+	end
+
+	-- Carry the player along with the platform they stand on
+	if info and info.alive then
+		local floor = self:_floorPart(info)
+		local platform = floor and self.platformByPart[floor]
+		if platform and platform.delta.Magnitude < 2 then
+			info.root.CFrame = info.root.CFrame + platform.delta
+		end
+	end
+end
+
+function Obstacles:_floorPart(info: PlayerInfo): BasePart?
+	self.rayParams.FilterDescendantsInstances = { info.character, self.localFolder }
+	local reach = info.humanoid.HipHeight + info.root.Size.Y / 2 + 0.7
+	for _, dx in { 0, -0.8, 0.8 } do
+		local result =
+			Workspace:Raycast(info.root.Position + Vector3.new(dx, 0, 0), Vector3.new(0, -reach, 0), self.rayParams)
+		if result and result.Instance:IsA("BasePart") then
+			return result.Instance
+		end
+	end
+	return nil
+end
+
+-- Checks what the player is touching. Runs every frame while they are alive.
+function Obstacles:checkPlayer(dt: number, info: PlayerInfo)
+	local root = info.root
+	local pos = root.Position
+	local vel = root.AssemblyLinearVelocity
+	local feetY = pos.Y - (info.humanoid.HipHeight + root.Size.Y / 2)
+	local headY = pos.Y + 2.4
+	self.springCooldown -= dt
+
+	-- Coins and hazards (overlap test around the character)
+	local touching = Workspace:GetPartBoundsInBox(
+		CFrame.new(pos + Vector3.new(0, -0.4, 0)),
+		Vector3.new(2.6, 5.6, 3),
+		self.overlapParams
+	)
+	for _, part in touching do
+		if CollectionService:HasTag(part, "Coin") then
+			for _, coin in self.coins do
+				if coin.part == part and not coin.collected then
+					coin.collected = true
+					part.Transparency = 1
+					self:_poof(coin.position, Color3.fromRGB(255, 220, 60))
+					self.callbacks.onCoin("Coin", coin.id)
+				end
+			end
+		elseif CollectionService:HasTag(part, "Hazard") then
+			self.callbacks.onDeath(part:GetAttribute("DeathMessage") or "Ouch!")
+			return
+		end
+	end
+
+	-- What are we standing on?
+	local floor = self:_floorPart(info)
+	if floor then
+		if self.springs[floor] and self.springCooldown <= 0 then
+			self.springCooldown = 0.3
+			info.humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+			root.AssemblyLinearVelocity = Vector3.new(vel.X, Config.SPRING_POWER, 0)
+			local origin = floor.CFrame
+			floor.CFrame = origin - Vector3.new(0, 0.5, 0)
+			task.delay(0.12, function()
+				floor.CFrame = origin
+			end)
+			self.callbacks.onSpring()
+		end
+		local f = self.fallingByPart[floor]
+		if f and f.state == "Idle" then
+			f.state = "Shaking"
+			f.timer = 0
+		end
+	end
+
+	-- Bonk "!" blocks from underneath
+	if vel.Y > -2 and info.humanoid.FloorMaterial == Enum.Material.Air then
+		for _, block in self.blocks do
+			if not block.used then
+				local bp = block.part.Position
+				local half = block.part.Size.X / 2
+				local bottom = bp.Y - block.part.Size.Y / 2
+				if math.abs(pos.X - bp.X) < half + 0.6 and headY >= bottom - 0.7 and pos.Y < bottom then
+					self:_bonk(block)
+				end
+			end
+		end
+	end
+
+	-- Fire bars
+	for _, bar in self.fireBars do
+		if bar.dir then
+			local pivot = bar.block.Position
+			local length = #bar.balls * bar.spacing
+			if math.abs(pos.X - pivot.X) < length + 3 then
+				for _, py in { feetY + 0.8, pos.Y, headY - 0.6 } do
+					local rel = Vector3.new(pos.X - pivot.X, py - pivot.Y, 0)
+					local along = math.clamp(rel:Dot(bar.dir), bar.spacing * 0.5, length + 0.5)
+					local closest = bar.dir * along
+					if (rel - closest).Magnitude < 1.8 then
+						self.callbacks.onDeath("Burned by a fire bar!")
+						return
+					end
+				end
+			end
+		end
+	end
+
+	-- Crabs: stomp from above, or get pinched
+	for _, crab in self.crabs do
+		if crab.alive and math.abs(pos.X - crab.x) < crab.halfW + 1.1 then
+			local top = crab.baseY + crab.halfH
+			local bottom = crab.baseY - crab.halfH
+			if feetY < top + 0.4 and headY > bottom then
+				if vel.Y < -1 and feetY > crab.baseY - 0.3 then
+					crab.alive = false
+					self:_poof(Vector3.new(crab.x, crab.baseY, 0), Color3.fromRGB(232, 78, 52))
+					setCrabVisible(crab, false)
+					root.AssemblyLinearVelocity = Vector3.new(vel.X, Config.STOMP_BOUNCE, 0)
+					self.callbacks.onStomp()
+				else
+					self.callbacks.onDeath("A crab pinched you!")
+					return
+				end
+			end
+		end
+	end
+end
+
+function Obstacles:_bonk(block: any)
+	block.used = true
+	local part = block.part :: BasePart
+	part.Color = USED_BLOCK
+	local gui = part:FindFirstChildOfClass("SurfaceGui")
+	if gui then
+		gui.Enabled = false
+	end
+	local origin = block.origin :: CFrame
+	TweenService:Create(part, TweenInfo.new(0.08), { CFrame = origin + Vector3.new(0, 0.8, 0) }):Play()
+	task.delay(0.09, function()
+		TweenService:Create(part, TweenInfo.new(0.12), { CFrame = origin }):Play()
+	end)
+
+	if part:GetAttribute("Reward") == "Speed" then
+		self:_poof(part.Position + Vector3.new(0, 3, 0), Color3.fromRGB(120, 230, 255))
+		self.callbacks.onBoost()
+	else
+		self:_popCoin(part.Position + Vector3.new(0, 3, 0))
+		local id = part:GetAttribute("BlockId")
+		if typeof(id) == "number" then
+			self.callbacks.onCoin("Block", id)
+		end
+	end
+end
+
+return Obstacles
+]]></string>
+          </Properties>
+        </Item>
+      </Item>
+    </Item>
+  </Item>
+  <Item class="Workspace" referent="19">
+    <Properties>
+      <string name="Name">Workspace</string>
+      <float name="Gravity">160</float>
+      <bool name="NeedsPivotMigration">false</bool>
+      <bool name="StreamingEnabled">false</bool>
+    </Properties>
+  </Item>
+</roblox>

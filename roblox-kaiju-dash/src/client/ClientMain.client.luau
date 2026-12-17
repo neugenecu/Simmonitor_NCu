@@ -1,0 +1,506 @@
+-- KaijuDashClient
+-- Runs the game for the local player: side-scrolling camera and controls, the kaiju chase,
+-- obstacles, deaths, and the walk into your house when you win.
+
+local Debris = game:GetService("Debris")
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local SoundService = game:GetService("SoundService")
+local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+
+if not game:IsLoaded() then
+	game.Loaded:Wait()
+end
+
+local player = Players.LocalPlayer
+local Config = require(ReplicatedStorage:WaitForChild("KaijuDash"):WaitForChild("Config"))
+local remotes = ReplicatedStorage:WaitForChild("KaijuDashRemotes")
+local RunEvent = remotes:WaitForChild("RunEvent") :: RemoteEvent
+local RequestDeath = remotes:WaitForChild("RequestDeath") :: RemoteEvent
+local Collected = remotes:WaitForChild("Collected") :: RemoteEvent
+local RequestRestart = remotes:WaitForChild("RequestRestart") :: RemoteEvent
+local level = Workspace:WaitForChild("KaijuDashLevel")
+
+local Hud = require(script.Parent:WaitForChild("Hud"))
+local Kaiju = require(script.Parent:WaitForChild("Kaiju"))
+local Obstacles = require(script.Parent:WaitForChild("Obstacles"))
+
+local START_X = level:GetAttribute("StartX") or 0
+local GOAL_X = level:GetAttribute("GoalX") or 905
+local LANE_Z = Config.LANE_Z
+
+local localFolder = Instance.new("Folder")
+localFolder.Name = "KaijuDashLocal"
+localFolder.Parent = Workspace
+
+--------------------------------------------------------------------------------
+-- Sounds (all optional, see Config.SOUNDS)
+--------------------------------------------------------------------------------
+
+local sounds: { [string]: Sound } = {}
+for name, id in Config.SOUNDS do
+	if id ~= "" then
+		local sound = Instance.new("Sound")
+		sound.Name = "KaijuDash_" .. name
+		sound.SoundId = id
+		sound.Volume = 0.6
+		sound.Parent = SoundService
+		sounds[name] = sound
+		if name == "Music" then
+			sound.Looped = true
+			sound.Volume = 0.3
+			sound:Play()
+		end
+	end
+end
+
+local function play(name: string, volume: number?)
+	local sound = sounds[name]
+	if sound then
+		if volume then
+			sound.Volume = volume
+		end
+		SoundService:PlayLocalSound(sound)
+	end
+end
+
+--------------------------------------------------------------------------------
+-- State
+--------------------------------------------------------------------------------
+
+local hud = Hud.new(player)
+local character: Model? = nil
+local humanoid: Humanoid? = nil
+local root: BasePart? = nil
+local alive = false
+local won = false
+local finalTime: number? = nil
+local runCoins = 0
+local lifeId = 0
+local boostUntil = 0
+local slowUntil = 0
+local jumpCutAllowed = false
+local noJumpCutUntil = 0
+
+local camX, camY = START_X, 3
+local lookAhead = 0
+local zoom = Config.CAMERA_DISTANCE
+local shake = 0
+local snapCamera = true
+
+local door = level:FindFirstChild("Home") and level.Home:FindFirstChild("Door") :: BasePart?
+local doorColor = door and door.Color
+
+local kaiju -- assigned below (callbacks refer to it)
+
+--------------------------------------------------------------------------------
+-- Controls: only left/right matter in a side-scroller
+--------------------------------------------------------------------------------
+
+local controls = nil
+do
+	local ok, playerModule = pcall(function()
+		return require(player:WaitForChild("PlayerScripts"):WaitForChild("PlayerModule", 10) :: ModuleScript)
+	end)
+	if ok and playerModule then
+		controls = playerModule:GetControls()
+	end
+end
+
+local function getMoveX(): number
+	if controls then
+		return controls:GetMoveVector().X
+	end
+	local x = 0
+	if UserInputService:IsKeyDown(Enum.KeyCode.D) or UserInputService:IsKeyDown(Enum.KeyCode.Right) then
+		x += 1
+	end
+	if UserInputService:IsKeyDown(Enum.KeyCode.A) or UserInputService:IsKeyDown(Enum.KeyCode.Left) then
+		x -= 1
+	end
+	return x
+end
+
+local function jumpHeld(): boolean
+	if UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled then
+		return true -- touch jump button: always full jumps
+	end
+	return UserInputService:IsKeyDown(Enum.KeyCode.Space)
+		or UserInputService:IsGamepadButtonDown(Enum.UserInputType.Gamepad1, Enum.KeyCode.ButtonA)
+end
+
+-- The default control script moves you relative to the camera (W = away from the camera). We run
+-- right after it and replace that with left/right only.
+RunService:BindToRenderStep("KaijuDashSideScroll", Enum.RenderPriority.Input.Value + 1, function()
+	if humanoid and alive and not won then
+		humanoid:Move(Vector3.new(getMoveX(), 0, 0), false)
+	end
+end)
+
+--------------------------------------------------------------------------------
+-- Dying and winning
+--------------------------------------------------------------------------------
+
+local function die(reason: string)
+	if not alive or won then
+		return
+	end
+	alive = false
+	hud:banner(reason, Color3.fromRGB(255, 90, 80), Config.RESPAWN_TIME, "Back to your last checkpoint...")
+	hud:flash(Color3.fromRGB(255, 40, 40), 0.45)
+	hud:setDanger(nil, Config.KAIJU_DANGER_GAP)
+	shake = math.max(shake, 1)
+	if kaiju.state ~= "Chomp" then
+		kaiju:idle()
+	end
+	if humanoid then
+		humanoid.WalkSpeed = 0
+	end
+	RequestDeath:FireServer()
+end
+
+local function confetti(center: Vector3)
+	local colors = {
+		Color3.fromRGB(255, 90, 90),
+		Color3.fromRGB(255, 210, 70),
+		Color3.fromRGB(110, 220, 120),
+		Color3.fromRGB(100, 180, 255),
+		Color3.fromRGB(220, 120, 255),
+	}
+	for i = 1, 40 do
+		local bit = Instance.new("Part")
+		bit.Size = Vector3.new(0.5, 0.5, 0.1)
+		bit.Color = colors[(i % #colors) + 1]
+		bit.Material = Enum.Material.Neon
+		bit.CanCollide = false
+		bit.CanQuery = false
+		bit.CanTouch = false
+		bit.CFrame = CFrame.new(center + Vector3.new(math.random(-6, 6), math.random(0, 4), math.random(-2, 2)))
+			* CFrame.Angles(math.random() * 6, math.random() * 6, math.random() * 6)
+		bit.Parent = localFolder
+		bit.AssemblyLinearVelocity = Vector3.new(math.random(-25, 25), math.random(45, 80), math.random(-10, 10))
+		bit.AssemblyAngularVelocity = Vector3.new(math.random(-10, 10), math.random(-10, 10), math.random(-10, 10))
+		Debris:AddItem(bit, 4)
+	end
+end
+
+local function celebrate(info: Hud.WinInfo)
+	won = true
+	finalTime = info.time
+	kaiju:defeated()
+	hud:setDanger(nil, Config.KAIJU_DANGER_GAP)
+	hud:banner("HOME SWEET HOME!", Color3.fromRGB(255, 220, 90), 2.5, "GRONK can't get you here!")
+	play("Win")
+	if controls then
+		controls:Disable()
+	end
+	if door then
+		door.Color = Color3.fromRGB(25, 18, 12) -- the door swings open
+	end
+
+	local myCharacter, myHumanoid, myRoot = character, humanoid, root
+	if myHumanoid and myRoot then
+		myHumanoid.WalkSpeed = Config.WALK_SPEED * 0.6
+		myHumanoid:MoveTo(Vector3.new(GOAL_X, myRoot.Position.Y, -5.2))
+		confetti(myRoot.Position + Vector3.new(0, 6, 0))
+	end
+
+	task.delay(1.4, function()
+		if not won then
+			return
+		end
+		-- Step inside: hide the character locally.
+		if myCharacter then
+			for _, d in myCharacter:GetDescendants() do
+				if d:IsA("BasePart") or d:IsA("Decal") then
+					d.LocalTransparencyModifier = 1
+				end
+			end
+		end
+		hud:showWin(info, function()
+			hud:hideWin()
+			RequestRestart:FireServer()
+		end)
+	end)
+end
+
+--------------------------------------------------------------------------------
+-- The kaiju and the obstacles
+--------------------------------------------------------------------------------
+
+kaiju = Kaiju.new(localFolder, {
+	onStomp = function(strength: number)
+		shake = math.max(shake, strength * 0.75)
+		play("Stomp", 0.25 + 0.5 * strength)
+	end,
+	onRoar = function()
+		play("Roar")
+		shake = math.max(shake, 0.6)
+		if alive and not won and kaiju.state == "Chase" then
+			hud:banner("RUN!!", Color3.fromRGB(255, 150, 60), 1.1, "GRONK is awake!")
+		end
+	end,
+	onFire = function()
+		play("Fireball")
+	end,
+	onCaught = function()
+		shake = 1.6
+		die("GRONK caught you!")
+	end,
+	onFireballHit = function()
+		if not alive or won then
+			return
+		end
+		slowUntil = os.clock() + Config.FIREBALL_SLOW_TIME
+		shake = math.max(shake, 0.8)
+		hud:flash(Color3.fromRGB(255, 140, 40), 0.55)
+		hud:banner("SCORCHED!", Color3.fromRGB(255, 150, 60), 0.9, "Fireball hit! You're slowed down!")
+		if root then
+			local fire = Instance.new("Fire")
+			fire.Size = 4
+			fire.Parent = root
+			Debris:AddItem(fire, Config.FIREBALL_SLOW_TIME)
+		end
+	end,
+})
+kaiju:setGoalX(GOAL_X)
+
+local obstacles = Obstacles.new(localFolder, {
+	onDeath = function(reason: string)
+		die(reason)
+	end,
+	onCoin = function(kind: string, id: number)
+		runCoins += 1
+		hud:setCoins(runCoins)
+		Collected:FireServer(kind, id)
+		play("Coin", 0.5)
+	end,
+	onBoost = function()
+		boostUntil = os.clock() + Config.SPEED_BOOST_TIME
+		hud:banner("SPEED BOOTS!", Color3.fromRGB(120, 230, 255), 1.2, "Run, run, run!")
+		if root then
+			local sparkles = Instance.new("Sparkles")
+			sparkles.SparkleColor = Color3.fromRGB(120, 230, 255)
+			sparkles.Parent = root
+			Debris:AddItem(sparkles, Config.SPEED_BOOST_TIME)
+		end
+	end,
+	onSpring = function()
+		noJumpCutUntil = os.clock() + 0.4
+		jumpCutAllowed = false
+		play("Spring")
+	end,
+	onStomp = function()
+		noJumpCutUntil = os.clock() + 0.4
+		jumpCutAllowed = false
+		play("Stomp", 0.4)
+	end,
+})
+
+--------------------------------------------------------------------------------
+-- Character lifecycle
+--------------------------------------------------------------------------------
+
+local function onCharacterAdded(newCharacter: Model)
+	lifeId += 1
+	local myLife = lifeId
+	local hum = newCharacter:WaitForChild("Humanoid") :: Humanoid
+	local hrp = newCharacter:WaitForChild("HumanoidRootPart") :: BasePart
+	if myLife ~= lifeId then
+		return
+	end
+
+	character, humanoid, root = newCharacter, hum, hrp
+	alive = true
+	won = player:GetAttribute("Won") == true
+	boostUntil, slowUntil = 0, 0
+	hum.UseJumpPower = true
+	hum.JumpPower = Config.JUMP_POWER
+	hum.WalkSpeed = Config.WALK_SPEED
+	if controls then
+		controls:Enable()
+	end
+	snapCamera = true
+
+	obstacles:resetLife()
+	local checkpointX = player:GetAttribute("CheckpointX") or START_X
+	kaiju:reset(checkpointX - Config.KAIJU_START_GAP)
+	hud:countdown(Config.KAIJU_GRACE_TIME)
+
+	hum.StateChanged:Connect(function(_, new)
+		if new == Enum.HumanoidStateType.Jumping then
+			jumpCutAllowed = os.clock() > noJumpCutUntil
+			play("Jump", 0.35)
+		end
+	end)
+	hum.Died:Connect(function()
+		if myLife == lifeId and alive then
+			-- Died some other way (e.g. reset from the menu)
+			alive = false
+			hud:banner("Ouch!", Color3.fromRGB(255, 90, 80), Config.RESPAWN_TIME)
+			kaiju:idle()
+		end
+	end)
+end
+
+player.CharacterAdded:Connect(onCharacterAdded)
+if player.Character then
+	task.spawn(onCharacterAdded, player.Character)
+end
+
+RunEvent.OnClientEvent:Connect(function(kind: string, data: any)
+	if kind == "Checkpoint" then
+		hud:banner("CHECKPOINT!", Color3.fromRGB(110, 230, 120), 1.4, "You'll come back here if you get caught")
+		obstacles:markCheckpoint(data)
+		play("Coin", 0.8)
+	elseif kind == "Win" then
+		celebrate(data)
+	elseif kind == "RunReset" then
+		won = false
+		finalTime = nil
+		runCoins = 0
+		hud:setCoins(0)
+		hud:hideWin()
+		obstacles:resetRun()
+		obstacles:resetCheckpointColors()
+		if door and doorColor then
+			door.Color = doorColor
+		end
+	elseif kind == "Announce" then
+		hud:announce(data)
+	end
+end)
+
+--------------------------------------------------------------------------------
+-- Game loop
+--------------------------------------------------------------------------------
+
+-- Before physics: move platforms, keep the player on the lane, check hits, move the kaiju.
+RunService.Stepped:Connect(function(_, dt)
+	local serverTime = Workspace:GetServerTimeNow()
+	local info = nil
+	if character and humanoid and root and root.Parent then
+		info = { character = character, root = root, humanoid = humanoid, alive = alive }
+	end
+	obstacles:animate(dt, serverTime, info)
+
+	if not info then
+		kaiju:update(dt, { x = camX, y = 0, velX = 0, alive = false, root = nil })
+		return
+	end
+
+	local hrp = info.root
+	local hum = info.humanoid
+	local pos = hrp.Position
+	local vel = hrp.AssemblyLinearVelocity
+
+	if alive and not won then
+		-- Stay on the lane
+		if math.abs(pos.Z - LANE_Z) > 0.01 then
+			hrp.CFrame = hrp.CFrame + Vector3.new(0, 0, LANE_Z - pos.Z)
+		end
+		if math.abs(vel.Z) > 0.01 then
+			vel = Vector3.new(vel.X, vel.Y, 0)
+			hrp.AssemblyLinearVelocity = vel
+		end
+
+		-- Let go of jump early for a short hop
+		if jumpCutAllowed then
+			if vel.Y <= 0 then
+				jumpCutAllowed = false
+			elseif not jumpHeld() then
+				jumpCutAllowed = false
+				hrp.AssemblyLinearVelocity = Vector3.new(vel.X, vel.Y * Config.JUMP_CUT_MULTIPLIER, 0)
+			end
+		end
+
+		-- Power-ups, fireball slowdown, and freezing in the kaiju's jaws
+		local now = os.clock()
+		local speed = Config.WALK_SPEED
+		if now < slowUntil then
+			speed = Config.FIREBALL_SLOW_SPEED
+		elseif now < boostUntil then
+			speed = Config.SPEED_BOOST_SPEED
+		end
+		if kaiju.state == "Chomp" then
+			speed = 0
+		end
+		hum.WalkSpeed = speed
+
+		obstacles:checkPlayer(dt, info)
+		if pos.Y < -30 then
+			die("You fell!")
+		end
+	end
+
+	kaiju:update(dt, { x = pos.X, y = pos.Y, velX = vel.X, alive = alive and not won, root = hrp })
+end)
+
+-- Camera and HUD
+local function approach(current: number, target: number, rate: number, dt: number): number
+	return current + (target - current) * (1 - math.exp(-rate * dt))
+end
+
+RunService:BindToRenderStep("KaijuDashCamera", Enum.RenderPriority.Camera.Value + 1, function(dt)
+	local camera = Workspace.CurrentCamera
+	camera.CameraType = Enum.CameraType.Scriptable
+
+	local targetX, targetY = camX, camY
+	if root and root.Parent then
+		local p = root.Position
+		local v = root.AssemblyLinearVelocity
+		lookAhead =
+			approach(lookAhead, math.clamp(v.X * 0.35, -Config.CAMERA_LOOK_AHEAD, Config.CAMERA_LOOK_AHEAD), 2, dt)
+		targetX = p.X + lookAhead
+		targetY = math.max(p.Y, 3)
+	end
+	if snapCamera and root then
+		camX, camY = targetX, targetY
+		snapCamera = false
+	else
+		camX = approach(camX, targetX, 7, dt)
+		camY = approach(camY, targetY, 3.5, dt)
+	end
+
+	local gap = kaiju:getGap(root and root.Position.X or camX)
+	local chasing = alive and not won and (kaiju.state == "Chase" or kaiju.state == "Chomp")
+	local danger = chasing and math.clamp(1 - (gap - 5) / 60, 0, 1) or 0
+	zoom = approach(zoom, Config.CAMERA_DISTANCE + danger * 10, 2, dt)
+
+	shake = math.max(0, shake - dt * 2.2)
+	local amount = shake * shake * 1.3
+	local jitter = Vector3.new((math.random() - 0.5) * amount, (math.random() - 0.5) * amount, 0)
+	local eye = Vector3.new(camX, camY + Config.CAMERA_HEIGHT, LANE_Z + zoom) + jitter
+	local focus = Vector3.new(camX, camY + Config.CAMERA_FOCUS_HEIGHT, LANE_Z) + jitter * 0.5
+	camera.CFrame = CFrame.lookAt(eye, focus)
+	camera.FieldOfView = Config.CAMERA_FOV
+
+	-- HUD
+	if finalTime then
+		hud:setTimer(finalTime)
+	else
+		local start = player:GetAttribute("RunStart")
+		if typeof(start) == "number" then
+			hud:setTimer(Workspace:GetServerTimeNow() - start)
+		end
+	end
+	local span = GOAL_X - START_X
+	local playerX = root and root.Position.X or camX
+	hud:setProgress((playerX - START_X) / span, (kaiju.mouthPosition.X - START_X) / span)
+	if chasing then
+		hud:setDanger(gap, Config.KAIJU_DANGER_GAP)
+	else
+		hud:setDanger(nil, Config.KAIJU_DANGER_GAP)
+	end
+
+	local now = os.clock()
+	if alive and now < slowUntil then
+		hud:setBoost("🔥 SCORCHED!")
+	elseif alive and now < boostUntil then
+		hud:setBoost(string.format("⚡ SPEED BOOTS %ds", math.ceil(boostUntil - now)))
+	else
+		hud:setBoost("")
+	end
+end)

@@ -1,0 +1,50 @@
+{
+  "name": "KaijuDash",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "KaijuDash": {
+        "$path": "src/shared"
+      }
+    },
+    "ServerScriptService": {
+      "KaijuDashServer": {
+        "$path": "src/server"
+      }
+    },
+    "StarterPlayer": {
+      "$properties": {
+        "EnableMouseLockOption": false,
+        "CharacterJumpPower": 62,
+        "CharacterUseJumpPower": true,
+        "CharacterWalkSpeed": 24
+      },
+      "StarterPlayerScripts": {
+        "KaijuDashClient": {
+          "$path": "src/client"
+        }
+      }
+    },
+    "Players": {
+      "$properties": {
+        "CharacterAutoLoads": false,
+        "RespawnTime": 2
+      }
+    },
+    "Workspace": {
+      "$properties": {
+        "Gravity": 160,
+        "StreamingEnabled": false
+      }
+    },
+    "Lighting": {
+      "$properties": {
+        "ClockTime": 15.2,
+        "Brightness": 2.4
+      }
+    },
+    "SoundService": {},
+    "StarterGui": {},
+    "StarterPack": {}
+  }
+}
