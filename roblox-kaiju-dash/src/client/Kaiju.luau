@@ -31,9 +31,9 @@ local TAIL = {
 }
 
 type Callbacks = {
-	onStomp: ((strength: number) -> ())?,
+	onStomp: ((strength: number, foot: BasePart?) -> ())?,
 	onRoar: (() -> ())?,
-	onFire: (() -> ())?,
+	onFire: ((fireball: BasePart) -> ())?,
 	onCaught: (() -> ())?,
 	onFireballHit: (() -> ())?,
 }
@@ -89,6 +89,8 @@ function Kaiju.new(parent: Instance, callbacks: Callbacks)
 	self.partList = {} :: { BasePart }
 	self.cfBuffer = {} :: { CFrame }
 	self.plates = {} :: { BasePart }
+	self.feet = {} :: { [string]: BasePart }
+	self.headPart = nil :: BasePart?
 	self.fireballs = {} :: { { part: BasePart, vel: Vector3, life: number } }
 	self.parent = parent
 
@@ -170,7 +172,7 @@ function Kaiju:_build()
 
 	-- Head (pivot at the base of the neck)
 	self:_add("head", "ball", V(7.5, 9, 7.5), V(0.5, -1, 0), SKIN, nil, skin)
-	self:_add("head", "ball", V(9.5, 6.5, 7.2), V(5.5, 1.5, 0), SKIN, nil, skin)
+	self.headPart = self:_add("head", "ball", V(9.5, 6.5, 7.2), V(5.5, 1.5, 0), SKIN, nil, skin)
 	self:_add("head", "ball", V(7.5, 4.2, 5.8), V(10.5, 0.6, 0), SKIN, nil, skin)
 	self:_add("head", "block", V(5.5, 1.4, 7.4), V(6.5, 3.9, 0), SKIN_DARK, CFrame.Angles(0, 0, -0.12), skin)
 	for _, side in { 1, -1 } do
@@ -200,7 +202,7 @@ function Kaiju:_build()
 	for _, leg in { "legNear", "legFar" } do
 		self:_add(leg, "ball", V(8, 10.5, 6.2), V(0.5, -3, 0), SKIN, nil, skin)
 		self:_add(leg, "ball", V(5.2, 8.5, 5.2), V(1, -9, 0), SKIN_DARK, nil, skin)
-		self:_add(leg, "ball", V(8.5, 3.2, 6), V(2.6, -12.4, 0), SKIN_DARK, nil, skin)
+		self.feet[leg] = self:_add(leg, "ball", V(8.5, 3.2, 6), V(2.6, -12.4, 0), SKIN_DARK, nil, skin)
 		for c = -1, 1 do
 			self:_add(leg, "wedge", V(1, 1.2, 1.4), V(6.8, -13.4, c * 1.9), TOOTH, CFrame.Angles(0, math.rad(-90), 0))
 		end
@@ -374,7 +376,7 @@ function Kaiju:_spitFireball(target: Target)
 
 	table.insert(self.fireballs, { part = ball, vel = dir * Config.FIREBALL_SPEED, life = 3.5 })
 	if self.callbacks.onFire then
-		self.callbacks.onFire()
+		self.callbacks.onFire(ball)
 	end
 end
 
@@ -498,7 +500,9 @@ function Kaiju:update(dt: number, target: Target)
 		self.phase += dt * self.speed / (4.5 * S)
 		local after = math.cos(self.phase)
 		if (before > 0) ~= (after > 0) and self.callbacks.onStomp then
-			self.callbacks.onStomp(math.clamp(1 - math.abs(target.x - self.mouthPosition.X) / 140, 0.15, 1))
+			-- The leg swung forward (sin > 0 = near leg) is the one landing
+			local foot = math.sin(self.phase) > 0 and self.feet.legNear or self.feet.legFar
+			self.callbacks.onStomp(math.clamp(1 - math.abs(target.x - self.mouthPosition.X) / 140, 0.15, 1), foot)
 		end
 	end
 	self.bob = (1 - math.abs(math.sin(self.phase))) * 0.9 * S * self.walkBlend

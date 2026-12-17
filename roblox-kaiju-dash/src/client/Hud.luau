@@ -212,6 +212,33 @@ function Hud.new(player: Player)
 		TextColor3 = Color3.fromRGB(120, 230, 255),
 		TextXAlignment = Enum.TextXAlignment.Right,
 	}, gui)
+	-- Bottom right: music on/off
+	self.musicButton = create("TextButton", {
+		Name = "MusicToggle",
+		AnchorPoint = Vector2.new(1, 1),
+		Position = UDim2.new(1, -16, 1, -16),
+		Size = UDim2.fromOffset(150, 36),
+		BackgroundColor3 = Color3.fromRGB(30, 30, 45),
+		BackgroundTransparency = 0.35,
+		Font = FONT,
+		Text = "🎵 Music: ON",
+		TextColor3 = WHITE,
+		TextScaled = true,
+	}, gui)
+	corner(self.musicButton, 10)
+	create("UIPadding", {
+		PaddingTop = UDim.new(0, 6),
+		PaddingBottom = UDim.new(0, 6),
+		PaddingLeft = UDim.new(0, 8),
+		PaddingRight = UDim.new(0, 8),
+	}, self.musicButton)
+	self.onMusicToggle = nil :: (() -> ())?
+	self.musicButton.Activated:Connect(function()
+		if self.onMusicToggle then
+			self.onMusicToggle()
+		end
+	end)
+
 	self.announceLabel = label({
 		Name = "Announce",
 		AnchorPoint = Vector2.new(1, 0),
@@ -382,11 +409,20 @@ function Hud:banner(text: string, color: Color3?, duration: number?, sub: string
 end
 
 -- Shows 3, 2, 1, RUN! over `seconds`.
-function Hud:countdown(seconds: number)
+-- onTick(i) is called as each number appears (used for the countdown beeps).
+function Hud:countdown(seconds: number, onTick: ((number) -> ())?)
+	self.countdownToken = (self.countdownToken or 0) + 1
+	local token = self.countdownToken
 	local steps = math.max(1, math.floor(seconds))
 	local step = seconds / steps
 	for i = steps, 1, -1 do
 		task.delay((steps - i) * step, function()
+			if self.countdownToken ~= token then
+				return -- a newer countdown replaced this one
+			end
+			if onTick then
+				onTick(i)
+			end
 			self:banner(
 				tostring(i),
 				Color3.fromRGB(255, 230, 120),
@@ -401,6 +437,10 @@ function Hud:flash(color: Color3, strength: number?)
 	self.flashFrame.BackgroundColor3 = color
 	self.flashFrame.BackgroundTransparency = 1 - (strength or 0.5)
 	TweenService:Create(self.flashFrame, TweenInfo.new(0.5), { BackgroundTransparency = 1 }):Play()
+end
+
+function Hud:setMusicButton(on: boolean)
+	self.musicButton.Text = on and "🎵 Music: ON" or "🔇 Music: OFF"
 end
 
 function Hud:setBoost(text: string)

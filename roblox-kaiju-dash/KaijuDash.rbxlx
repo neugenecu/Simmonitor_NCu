@@ -80,17 +80,82 @@ Config.SPEED_BOOST_SPEED = 34
 Config.SPEED_BOOST_TIME = 6
 Config.FALLING_PLATFORM_DELAY = 0.6
 
--- Optional sounds. Paste any audio asset id you own or that is public, e.g. "rbxassetid://123456".
--- Left empty, the game simply plays no sound for that event.
-Config.SOUNDS = {
-	Roar = "",
-	Stomp = "",
-	Fireball = "",
-	Coin = "",
-	Jump = "",
-	Spring = "",
-	Win = "",
-	Music = "",
+--------------------------------------------------------------------------------
+-- Audio
+--
+-- Every sound has two ways to get an audio file:
+--   id     = an audio asset id you choose, e.g. "rbxassetid://1234567" or just 1234567.
+--            If set, it is always used.
+--   search = keywords. If `id` is empty and AUDIO_AUTO_SEARCH is on, the server searches the
+--            Creator Store audio library (AssetService:SearchAudioAsync) when the game starts and
+--            uses the best match. Check the Output window to see what was picked; if you don't
+--            like one, find a better sound in the Creator Store and paste its id into `id`.
+--
+-- min / max = allowed length in seconds for search results. volume = base loudness (0 to 1).
+--------------------------------------------------------------------------------
+
+Config.AUDIO_AUTO_SEARCH = true
+Config.MUSIC_VOLUME = 0.5 -- master volume for music
+Config.SFX_VOLUME = 0.8 -- master volume for sound effects
+
+Config.AUDIO = {
+	-- Background music: loops all game, speeds up as the kaiju gets close
+	Music = {
+		id = "",
+		music = true,
+		search = { "chase", "action chase", "8 bit action", "intense action", "epic action" },
+		min = 45,
+		max = 600,
+		volume = 0.45,
+	},
+	-- Fanfare when you get home
+	Win = { id = "", search = { "victory fanfare", "level complete", "fanfare", "victory" }, max = 10, volume = 0.8 },
+
+	-- The kaiju
+	Roar = {
+		id = "",
+		search = { "monster roar", "dinosaur roar", "creature roar", "roar" },
+		min = 1,
+		max = 6,
+		volume = 1,
+	},
+	Stomp = { id = "", search = { "giant footstep", "heavy footstep", "stomp", "thud" }, max = 3, volume = 0.9 },
+	Fireball = { id = "", search = { "fireball", "fire whoosh", "flame whoosh" }, max = 4, volume = 0.8 },
+	Burn = { id = "", search = { "fire hit", "sizzle", "burn" }, max = 4, volume = 0.6 },
+	Heartbeat = { id = "", search = { "heartbeat", "heart beat" }, min = 1, max = 8, volume = 0.7 },
+
+	-- The player and the course
+	Jump = { id = "", search = { "cartoon jump", "jump" }, max = 2, volume = 0.3 },
+	Coin = { id = "", search = { "coin pickup", "coin collect", "coin" }, max = 2, volume = 0.45 },
+	Bonk = { id = "", search = { "cartoon bonk", "bonk", "wood knock" }, max = 2, volume = 0.6 },
+	PowerUp = { id = "", search = { "power up", "powerup", "level up" }, max = 4, volume = 0.7 },
+	Spring = { id = "", search = { "boing", "spring boing", "cartoon spring" }, max = 3, volume = 0.7 },
+	Squish = { id = "", search = { "squish", "cartoon splat", "splat" }, max = 2, volume = 0.7 },
+	Crumble = { id = "", search = { "rock crumble", "crumble", "rubble" }, max = 4, volume = 0.5 },
+	Checkpoint = { id = "", search = { "checkpoint", "success chime", "chime" }, max = 4, volume = 0.7 },
+	Countdown = { id = "", search = { "countdown beep", "beep", "timer beep" }, max = 2, volume = 0.5 },
+	Death = { id = "", search = { "game over", "fail sound", "lose" }, max = 5, volume = 0.7 },
+}
+
+-- The order the server looks sounds up in (most important first)
+Config.AUDIO_ORDER = {
+	"Music",
+	"Roar",
+	"Stomp",
+	"Coin",
+	"Fireball",
+	"Win",
+	"Jump",
+	"Spring",
+	"Squish",
+	"Bonk",
+	"PowerUp",
+	"Checkpoint",
+	"Death",
+	"Burn",
+	"Countdown",
+	"Crumble",
+	"Heartbeat",
 }
 
 -- Save best times between sessions (needs a published game with Studio API access turned on)
@@ -112,6 +177,142 @@ return Config
         <string name="Name">KaijuDashServer</string>
       </Properties>
       <Item class="Script" referent="7">
+        <Properties>
+          <string name="Name">AudioFinder</string>
+          <token name="RunContext">0</token>
+          <string name="Source"><![CDATA[-- AudioFinder
+-- Works out which audio asset to use for each sound in Config.AUDIO and shares the result with every
+-- player through ReplicatedStorage.KaijuDashAudio (one StringValue per sound, holding a SoundId).
+--
+-- Sounds with an `id` in Config use that. The rest are looked up in the Creator Store audio library
+-- with AssetService:SearchAudioAsync, using each sound's keywords, when the server starts.
+
+local AssetService = game:GetService("AssetService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Config = require(ReplicatedStorage:WaitForChild("KaijuDash"):WaitForChild("Config"))
+
+local folder = Instance.new("Folder")
+folder.Name = "KaijuDashAudio"
+
+-- Accepts 1234567, "1234567", "rbxassetid://1234567" or any other content URL.
+local function toSoundId(id: any): string
+	if typeof(id) == "number" then
+		return "rbxassetid://" .. tostring(math.floor(id))
+	elseif typeof(id) == "string" and id ~= "" then
+		if id:match("^%d+$") then
+			return "rbxassetid://" .. id
+		end
+		return id
+	end
+	return ""
+end
+
+local values: { [string]: StringValue } = {}
+for name, entry in Config.AUDIO do
+	local value = Instance.new("StringValue")
+	value.Name = name
+	value.Value = toSoundId(entry.id)
+	value:SetAttribute("Source", value.Value ~= "" and "Config" or "None")
+	value.Parent = folder
+	values[name] = value
+end
+folder.Parent = ReplicatedStorage
+
+if not Config.AUDIO_AUTO_SEARCH then
+	return
+end
+
+local function readId(item: any): number?
+	if typeof(item) ~= "table" then
+		return nil
+	end
+	local id = item.Id or item.AssetId or item.id or item.assetId
+	return tonumber(id)
+end
+
+local warned = false
+local function search(entry: any, keyword: string): (number?, string?)
+	local params = Instance.new("AudioSearchParams")
+	params.SearchKeyword = keyword
+	params.AudioSubType = entry.music and Enum.AudioSubType.Music or Enum.AudioSubType.SoundEffect
+	params.SortType = Enum.AudioSortType.Relevance
+	params.MaxPageSize = 10
+	if entry.min then
+		params.MinDuration = entry.min
+	end
+	if entry.max then
+		params.MaxDuration = entry.max
+	end
+
+	for attempt = 1, 3 do
+		local ok, result = pcall(function()
+			local pages = AssetService:SearchAudioAsync(params)
+			return pages:GetCurrentPage()
+		end)
+		if ok then
+			for _, item in result do
+				local id = readId(item)
+				if id then
+					return id, tostring(item.Title or item.Name or "?")
+				end
+			end
+			return nil, nil
+		end
+		if not warned then
+			warned = true
+			warn("[KaijuDash] Audio search failed (will retry):", result)
+		end
+		task.wait(2 * attempt) -- probably throttled; back off
+	end
+	return nil, nil
+end
+
+local found, missing = 0, {}
+for _, name in Config.AUDIO_ORDER do
+	local entry = Config.AUDIO[name]
+	local value = values[name]
+	if entry and value and value.Value == "" then
+		for _, keyword in entry.search or {} do
+			local id, title = search(entry, keyword)
+			if id then
+				value.Value = "rbxassetid://" .. tostring(id)
+				value:SetAttribute("Source", "Search")
+				value:SetAttribute("Title", title)
+				print(
+					string.format(
+						'[KaijuDash] %s -> "%s" (rbxassetid://%d, search: %q)',
+						name,
+						title or "?",
+						id,
+						keyword
+					)
+				)
+				found += 1
+				break
+			end
+			task.wait(0.15)
+		end
+		if value.Value == "" then
+			table.insert(missing, name)
+		end
+	end
+end
+
+if #missing > 0 then
+	warn(
+		"[KaijuDash] No audio found for: "
+			.. table.concat(missing, ", ")
+			.. ". Paste audio ids into Config.AUDIO to fill them in. (Audio search needs Roblox's web services;"
+			.. " in Studio, try turning on Game Settings > Security > Enable Studio Access to API Services.)"
+	)
+else
+	print(string.format("[KaijuDash] Audio ready (%d sounds found by search).", found))
+end
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="Script" referent="8">
         <Properties>
           <string name="Name">GameServer</string>
           <token name="RunContext">0</token>
@@ -520,7 +721,7 @@ end)
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="8">
+      <Item class="ModuleScript" referent="9">
         <Properties>
           <string name="Name">LevelBuilder</string>
           <string name="Source"><![CDATA[-- LevelBuilder
@@ -1384,22 +1585,22 @@ return LevelBuilder
       </Item>
     </Item>
   </Item>
-  <Item class="SoundService" referent="9">
+  <Item class="SoundService" referent="10">
     <Properties>
       <string name="Name">SoundService</string>
     </Properties>
   </Item>
-  <Item class="StarterGui" referent="10">
+  <Item class="StarterGui" referent="11">
     <Properties>
       <string name="Name">StarterGui</string>
     </Properties>
   </Item>
-  <Item class="StarterPack" referent="11">
+  <Item class="StarterPack" referent="12">
     <Properties>
       <string name="Name">StarterPack</string>
     </Properties>
   </Item>
-  <Item class="StarterPlayer" referent="12">
+  <Item class="StarterPlayer" referent="13">
     <Properties>
       <string name="Name">StarterPlayer</string>
       <float name="CharacterJumpPower">62</float>
@@ -1407,15 +1608,270 @@ return LevelBuilder
       <float name="CharacterWalkSpeed">24</float>
       <bool name="EnableMouseLockOption">false</bool>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="13">
+    <Item class="StarterPlayerScripts" referent="14">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="Folder" referent="14">
+      <Item class="Folder" referent="15">
         <Properties>
           <string name="Name">KaijuDashClient</string>
         </Properties>
-        <Item class="LocalScript" referent="15">
+        <Item class="ModuleScript" referent="16">
+          <Properties>
+            <string name="Name">Audio</string>
+            <string name="Source"><![CDATA[-- Audio
+-- Plays every sound effect and the background music for the local player.
+--
+-- Sound ids come from ReplicatedStorage.KaijuDashAudio (filled in by the server's AudioFinder, which
+-- uses Config.AUDIO ids or searches the Creator Store). Ids can arrive a few seconds after the game
+-- starts; sounds simply start working as soon as their id is known.
+--
+-- Extras on top of "play a sound":
+--   * random pitch variation so repeated sounds don't feel robotic
+--   * 3D sounds attached to parts (the kaiju's roar comes from its head, stomps from its feet)
+--   * music that speeds up a little and gets louder as the kaiju closes in
+--   * a heartbeat loop when the kaiju is very close
+--   * music muffles when you die and ducks under the victory fanfare
+--   * a music on/off switch
+
+local ContentProvider = game:GetService("ContentProvider")
+local Debris = game:GetService("Debris")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local SoundService = game:GetService("SoundService")
+local TweenService = game:GetService("TweenService")
+
+local Config = require(ReplicatedStorage:WaitForChild("KaijuDash"):WaitForChild("Config"))
+
+export type PlayOptions = {
+	volume: number?, -- multiplier on the sound's base volume
+	pitch: number?, -- playback speed (1 = normal)
+	vary: number?, -- random pitch spread, e.g. 0.08 = +/- 8%
+	parent: Instance?, -- a BasePart makes the sound 3D, coming from that part
+	rollOff: number?, -- for 3D sounds: distance at which it starts to fade
+	maxLength: number?, -- fade the sound out after this many seconds
+}
+
+local Audio = {}
+Audio.__index = Audio
+
+local function newGroup(name: string, volume: number): SoundGroup
+	local group = SoundService:FindFirstChild(name)
+	if not (group and group:IsA("SoundGroup")) then
+		group = Instance.new("SoundGroup")
+		group.Name = name
+		group.Parent = SoundService
+	end
+	group.Volume = volume
+	return group :: SoundGroup
+end
+
+function Audio.new()
+	local self = setmetatable({}, Audio)
+	self.templates = {} :: { [string]: Sound }
+	self.musicGroup = newGroup("KaijuDashMusic", Config.MUSIC_VOLUME)
+	self.sfxGroup = newGroup("KaijuDashEffects", Config.SFX_VOLUME)
+
+	self.musicEq = self.musicGroup:FindFirstChildOfClass("EqualizerSoundEffect") or Instance.new("EqualizerSoundEffect")
+	self.musicEq.HighGain = 0
+	self.musicEq.MidGain = 0
+	self.musicEq.LowGain = 0
+	self.musicEq.Parent = self.musicGroup
+
+	self.music = nil :: Sound?
+	self.heartbeat = nil :: Sound?
+	self.musicOn = true
+	self.intensity = 0
+	self.danger = 0
+	self.duck = 1 -- 1 = full music volume, lower while the fanfare plays
+	self.duckTarget = 1
+
+	task.spawn(function()
+		self:_watchIds(ReplicatedStorage:WaitForChild("KaijuDashAudio", 15))
+	end)
+	return self
+end
+
+function Audio:_watchIds(folder: Instance?)
+	if folder then
+		for _, value in folder:GetChildren() do
+			if value:IsA("StringValue") then
+				self:_setId(value.Name, value.Value)
+				value.Changed:Connect(function()
+					self:_setId(value.Name, value.Value)
+				end)
+			end
+		end
+	else
+		-- No server finder (e.g. scripts pasted without it): use ids typed into Config directly.
+		for name, entry in Config.AUDIO do
+			local id = entry.id
+			if typeof(id) == "number" or (typeof(id) == "string" and id:match("^%d+$")) then
+				id = "rbxassetid://" .. tostring(id)
+			end
+			self:_setId(name, id)
+		end
+	end
+end
+
+function Audio:_setId(name: string, soundId: string)
+	local entry = Config.AUDIO[name]
+	if not entry or typeof(soundId) ~= "string" or soundId == "" then
+		return
+	end
+	local old = self.templates[name]
+	if old then
+		if old.SoundId == soundId then
+			return
+		end
+		old:Destroy()
+	end
+
+	local template = Instance.new("Sound")
+	template.Name = "KaijuDash_" .. name
+	template.SoundId = soundId
+	template.Volume = entry.volume or 0.6
+	template.SoundGroup = entry.music and self.musicGroup or self.sfxGroup
+	template.Parent = SoundService
+	self.templates[name] = template
+	task.spawn(function()
+		pcall(function()
+			ContentProvider:PreloadAsync({ template })
+		end)
+	end)
+
+	if name == "Music" then
+		if self.music then
+			self.music:Destroy()
+		end
+		local music = template:Clone()
+		music.Name = "KaijuDash_MusicLoop"
+		music.Looped = true
+		music.Parent = SoundService
+		self.music = music
+		if self.musicOn then
+			music:Play()
+		end
+	elseif name == "Heartbeat" then
+		if self.heartbeat then
+			self.heartbeat:Destroy()
+		end
+		local beat = template:Clone()
+		beat.Name = "KaijuDash_HeartbeatLoop"
+		beat.Looped = true
+		beat.Volume = 0
+		beat.Parent = SoundService
+		self.heartbeat = beat
+		beat:Play()
+	end
+end
+
+function Audio:has(name: string): boolean
+	return self.templates[name] ~= nil
+end
+
+-- Plays a one-shot sound. Returns the Sound (or nil if that sound has no id yet).
+function Audio:play(name: string, options: PlayOptions?): Sound?
+	local template = self.templates[name]
+	if not template then
+		return nil
+	end
+	local opts = options or {}
+	local sound = template:Clone()
+	local vary = opts.vary or 0
+	sound.PlaybackSpeed = (opts.pitch or 1) * (1 + (math.random() * 2 - 1) * vary)
+	sound.Volume = template.Volume * (opts.volume or 1)
+
+	local parent = opts.parent
+	if parent and parent:IsA("BasePart") then
+		local near = opts.rollOff or 40
+		sound.RollOffMode = Enum.RollOffMode.InverseTapered
+		sound.RollOffMinDistance = near
+		sound.RollOffMaxDistance = near * 10
+		sound.Parent = parent
+	else
+		sound.Parent = SoundService
+	end
+	sound:Play()
+
+	if opts.maxLength then
+		task.delay(opts.maxLength, function()
+			if sound.Parent then
+				TweenService:Create(sound, TweenInfo.new(0.25), { Volume = 0 }):Play()
+			end
+		end)
+	end
+	sound.Ended:Once(function()
+		sound:Destroy()
+	end)
+	Debris:AddItem(sound, math.max(12, (opts.maxLength or 0) + 1))
+	return sound
+end
+
+-- 0 = calm, 1 = the kaiju is right behind you.
+function Audio:setDanger(danger: number)
+	self.danger = math.clamp(danger, 0, 1)
+end
+
+-- Music muffled (true) e.g. while you are dead.
+function Audio:muffle(on: boolean)
+	local info = TweenInfo.new(on and 0.25 or 0.8)
+	TweenService:Create(self.musicEq, info, {
+		HighGain = on and -30 or 0,
+		MidGain = on and -12 or 0,
+	}):Play()
+end
+
+-- Lowers the music for a while (under the victory fanfare). Call with 1 to restore.
+function Audio:duckMusic(level: number)
+	self.duckTarget = level
+end
+
+function Audio:setMusicEnabled(on: boolean)
+	self.musicOn = on
+	local music = self.music
+	if music then
+		if on then
+			music:Resume()
+			if not music.IsPlaying then
+				music:Play()
+			end
+		else
+			music:Pause()
+		end
+	end
+end
+
+function Audio:isMusicEnabled(): boolean
+	return self.musicOn
+end
+
+-- Call every frame.
+function Audio:update(dt: number)
+	local blend = 1 - math.exp(-dt * 2.5)
+	self.intensity += (self.danger - self.intensity) * blend
+	self.duck += (self.duckTarget - self.duck) * (1 - math.exp(-dt * 3))
+
+	local music = self.music
+	local template = self.templates.Music
+	if music and template then
+		music.PlaybackSpeed = 1 + 0.08 * self.intensity
+		music.Volume = template.Volume * (0.75 + 0.35 * self.intensity) * self.duck
+	end
+
+	local beat = self.heartbeat
+	local beatTemplate = self.templates.Heartbeat
+	if beat and beatTemplate then
+		local level = math.clamp((self.intensity - 0.45) / 0.55, 0, 1)
+		beat.Volume = beatTemplate.Volume * level * level
+		beat.PlaybackSpeed = 1 + 0.35 * level
+	end
+end
+
+return Audio
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="LocalScript" referent="17">
           <Properties>
             <string name="Name">ClientMain</string>
             <string name="Source"><![CDATA[-- KaijuDashClient
@@ -1426,7 +1882,6 @@ local Debris = game:GetService("Debris")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
-local SoundService = game:GetService("SoundService")
 local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
@@ -1446,6 +1901,7 @@ local level = Workspace:WaitForChild("KaijuDashLevel")
 local Hud = require(script.Parent:WaitForChild("Hud"))
 local Kaiju = require(script.Parent:WaitForChild("Kaiju"))
 local Obstacles = require(script.Parent:WaitForChild("Obstacles"))
+local Audio = require(script.Parent:WaitForChild("Audio"))
 
 local START_X = level:GetAttribute("StartX") or 0
 local GOAL_X = level:GetAttribute("GoalX") or 905
@@ -1456,35 +1912,12 @@ localFolder.Name = "KaijuDashLocal"
 localFolder.Parent = Workspace
 
 --------------------------------------------------------------------------------
--- Sounds (all optional, see Config.SOUNDS)
+-- Audio (see Audio.luau and Config.AUDIO)
 --------------------------------------------------------------------------------
 
-local sounds: { [string]: Sound } = {}
-for name, id in Config.SOUNDS do
-	if id ~= "" then
-		local sound = Instance.new("Sound")
-		sound.Name = "KaijuDash_" .. name
-		sound.SoundId = id
-		sound.Volume = 0.6
-		sound.Parent = SoundService
-		sounds[name] = sound
-		if name == "Music" then
-			sound.Looped = true
-			sound.Volume = 0.3
-			sound:Play()
-		end
-	end
-end
-
-local function play(name: string, volume: number?)
-	local sound = sounds[name]
-	if sound then
-		if volume then
-			sound.Volume = volume
-		end
-		SoundService:PlayLocalSound(sound)
-	end
-end
+local audio = Audio.new()
+local coinCombo = 0
+local lastCoinTime = 0
 
 --------------------------------------------------------------------------------
 -- State
@@ -1572,6 +2005,9 @@ local function die(reason: string)
 	hud:flash(Color3.fromRGB(255, 40, 40), 0.45)
 	hud:setDanger(nil, Config.KAIJU_DANGER_GAP)
 	shake = math.max(shake, 1)
+	audio:play("Death")
+	audio:muffle(true)
+	audio:setDanger(0)
 	if kaiju.state ~= "Chomp" then
 		kaiju:idle()
 	end
@@ -1612,7 +2048,9 @@ local function celebrate(info: Hud.WinInfo)
 	kaiju:defeated()
 	hud:setDanger(nil, Config.KAIJU_DANGER_GAP)
 	hud:banner("HOME SWEET HOME!", Color3.fromRGB(255, 220, 90), 2.5, "GRONK can't get you here!")
-	play("Win")
+	audio:setDanger(0)
+	audio:duckMusic(0.25)
+	audio:play("Win")
 	if controls then
 		controls:Disable()
 	end
@@ -1651,19 +2089,20 @@ end
 --------------------------------------------------------------------------------
 
 kaiju = Kaiju.new(localFolder, {
-	onStomp = function(strength: number)
+	onStomp = function(strength: number, foot: BasePart?)
 		shake = math.max(shake, strength * 0.75)
-		play("Stomp", 0.25 + 0.5 * strength)
+		audio:play("Stomp", { parent = foot, rollOff = 70, volume = 0.5 + 0.5 * strength, vary = 0.08, maxLength = 2 })
 	end,
 	onRoar = function()
-		play("Roar")
+		audio:play("Roar", { parent = kaiju.headPart, rollOff = 90, vary = 0.05, maxLength = 4 })
 		shake = math.max(shake, 0.6)
 		if alive and not won and kaiju.state == "Chase" then
 			hud:banner("RUN!!", Color3.fromRGB(255, 150, 60), 1.1, "GRONK is awake!")
 		end
 	end,
-	onFire = function()
-		play("Fireball")
+	onFire = function(fireball: BasePart)
+		-- Attached to the fireball, so you hear it fly past (and it stops when the fireball is gone)
+		audio:play("Fireball", { parent = fireball, rollOff = 30, vary = 0.1 })
 	end,
 	onCaught = function()
 		shake = 1.6
@@ -1675,6 +2114,7 @@ kaiju = Kaiju.new(localFolder, {
 		end
 		slowUntil = os.clock() + Config.FIREBALL_SLOW_TIME
 		shake = math.max(shake, 0.8)
+		audio:play("Burn", { vary = 0.1, maxLength = 2 })
 		hud:flash(Color3.fromRGB(255, 140, 40), 0.55)
 		hud:banner("SCORCHED!", Color3.fromRGB(255, 150, 60), 0.9, "Fireball hit! You're slowed down!")
 		if root then
@@ -1695,11 +2135,16 @@ local obstacles = Obstacles.new(localFolder, {
 		runCoins += 1
 		hud:setCoins(runCoins)
 		Collected:FireServer(kind, id)
-		play("Coin", 0.5)
+		-- Coins grabbed in quick succession climb in pitch
+		local now = os.clock()
+		coinCombo = (now - lastCoinTime < 0.9) and math.min(coinCombo + 1, 10) or 0
+		lastCoinTime = now
+		audio:play("Coin", { pitch = 1 + coinCombo * 0.06 })
 	end,
 	onBoost = function()
 		boostUntil = os.clock() + Config.SPEED_BOOST_TIME
 		hud:banner("SPEED BOOTS!", Color3.fromRGB(120, 230, 255), 1.2, "Run, run, run!")
+		audio:play("PowerUp")
 		if root then
 			local sparkles = Instance.new("Sparkles")
 			sparkles.SparkleColor = Color3.fromRGB(120, 230, 255)
@@ -1710,12 +2155,18 @@ local obstacles = Obstacles.new(localFolder, {
 	onSpring = function()
 		noJumpCutUntil = os.clock() + 0.4
 		jumpCutAllowed = false
-		play("Spring")
+		audio:play("Spring", { vary = 0.05 })
 	end,
 	onStomp = function()
 		noJumpCutUntil = os.clock() + 0.4
 		jumpCutAllowed = false
-		play("Stomp", 0.4)
+		audio:play("Squish", { vary = 0.12 })
+	end,
+	onBonk = function()
+		audio:play("Bonk", { vary = 0.08 })
+	end,
+	onCrumble = function(platform: BasePart)
+		audio:play("Crumble", { parent = platform, rollOff = 40, vary = 0.12, maxLength = 1.5 })
 	end,
 })
 
@@ -1747,12 +2198,15 @@ local function onCharacterAdded(newCharacter: Model)
 	obstacles:resetLife()
 	local checkpointX = player:GetAttribute("CheckpointX") or START_X
 	kaiju:reset(checkpointX - Config.KAIJU_START_GAP)
-	hud:countdown(Config.KAIJU_GRACE_TIME)
+	audio:muffle(false)
+	hud:countdown(Config.KAIJU_GRACE_TIME, function()
+		audio:play("Countdown")
+	end)
 
 	hum.StateChanged:Connect(function(_, new)
 		if new == Enum.HumanoidStateType.Jumping then
 			jumpCutAllowed = os.clock() > noJumpCutUntil
-			play("Jump", 0.35)
+			audio:play("Jump", { vary = 0.06 })
 		end
 	end)
 	hum.Died:Connect(function()
@@ -1765,6 +2219,18 @@ local function onCharacterAdded(newCharacter: Model)
 	end)
 end
 
+-- Music on/off: button in the corner, or press M
+local function toggleMusic()
+	audio:setMusicEnabled(not audio:isMusicEnabled())
+	hud:setMusicButton(audio:isMusicEnabled())
+end
+hud.onMusicToggle = toggleMusic
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if not gameProcessed and input.KeyCode == Enum.KeyCode.M then
+		toggleMusic()
+	end
+end)
+
 player.CharacterAdded:Connect(onCharacterAdded)
 if player.Character then
 	task.spawn(onCharacterAdded, player.Character)
@@ -1774,7 +2240,7 @@ RunEvent.OnClientEvent:Connect(function(kind: string, data: any)
 	if kind == "Checkpoint" then
 		hud:banner("CHECKPOINT!", Color3.fromRGB(110, 230, 120), 1.4, "You'll come back here if you get caught")
 		obstacles:markCheckpoint(data)
-		play("Coin", 0.8)
+		audio:play("Checkpoint")
 	elseif kind == "Win" then
 		celebrate(data)
 	elseif kind == "RunReset" then
@@ -1785,6 +2251,7 @@ RunEvent.OnClientEvent:Connect(function(kind: string, data: any)
 		hud:hideWin()
 		obstacles:resetRun()
 		obstacles:resetCheckpointColors()
+		audio:duckMusic(1)
 		if door and doorColor then
 			door.Color = doorColor
 		end
@@ -1888,6 +2355,8 @@ RunService:BindToRenderStep("KaijuDashCamera", Enum.RenderPriority.Camera.Value 
 	local chasing = alive and not won and (kaiju.state == "Chase" or kaiju.state == "Chomp")
 	local danger = chasing and math.clamp(1 - (gap - 5) / 60, 0, 1) or 0
 	zoom = approach(zoom, Config.CAMERA_DISTANCE + danger * 10, 2, dt)
+	audio:setDanger(danger)
+	audio:update(dt)
 
 	shake = math.max(0, shake - dt * 2.2)
 	local amount = shake * shake * 1.3
@@ -1927,7 +2396,7 @@ end)
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="16">
+        <Item class="ModuleScript" referent="18">
           <Properties>
             <string name="Name">Hud</string>
             <string name="Source"><![CDATA[-- Hud
@@ -2144,6 +2613,33 @@ function Hud.new(player: Player)
 		TextColor3 = Color3.fromRGB(120, 230, 255),
 		TextXAlignment = Enum.TextXAlignment.Right,
 	}, gui)
+	-- Bottom right: music on/off
+	self.musicButton = create("TextButton", {
+		Name = "MusicToggle",
+		AnchorPoint = Vector2.new(1, 1),
+		Position = UDim2.new(1, -16, 1, -16),
+		Size = UDim2.fromOffset(150, 36),
+		BackgroundColor3 = Color3.fromRGB(30, 30, 45),
+		BackgroundTransparency = 0.35,
+		Font = FONT,
+		Text = "🎵 Music: ON",
+		TextColor3 = WHITE,
+		TextScaled = true,
+	}, gui)
+	corner(self.musicButton, 10)
+	create("UIPadding", {
+		PaddingTop = UDim.new(0, 6),
+		PaddingBottom = UDim.new(0, 6),
+		PaddingLeft = UDim.new(0, 8),
+		PaddingRight = UDim.new(0, 8),
+	}, self.musicButton)
+	self.onMusicToggle = nil :: (() -> ())?
+	self.musicButton.Activated:Connect(function()
+		if self.onMusicToggle then
+			self.onMusicToggle()
+		end
+	end)
+
 	self.announceLabel = label({
 		Name = "Announce",
 		AnchorPoint = Vector2.new(1, 0),
@@ -2314,11 +2810,20 @@ function Hud:banner(text: string, color: Color3?, duration: number?, sub: string
 end
 
 -- Shows 3, 2, 1, RUN! over `seconds`.
-function Hud:countdown(seconds: number)
+-- onTick(i) is called as each number appears (used for the countdown beeps).
+function Hud:countdown(seconds: number, onTick: ((number) -> ())?)
+	self.countdownToken = (self.countdownToken or 0) + 1
+	local token = self.countdownToken
 	local steps = math.max(1, math.floor(seconds))
 	local step = seconds / steps
 	for i = steps, 1, -1 do
 		task.delay((steps - i) * step, function()
+			if self.countdownToken ~= token then
+				return -- a newer countdown replaced this one
+			end
+			if onTick then
+				onTick(i)
+			end
 			self:banner(
 				tostring(i),
 				Color3.fromRGB(255, 230, 120),
@@ -2333,6 +2838,10 @@ function Hud:flash(color: Color3, strength: number?)
 	self.flashFrame.BackgroundColor3 = color
 	self.flashFrame.BackgroundTransparency = 1 - (strength or 0.5)
 	TweenService:Create(self.flashFrame, TweenInfo.new(0.5), { BackgroundTransparency = 1 }):Play()
+end
+
+function Hud:setMusicButton(on: boolean)
+	self.musicButton.Text = on and "🎵 Music: ON" or "🔇 Music: OFF"
 end
 
 function Hud:setBoost(text: string)
@@ -2374,7 +2883,7 @@ return Hud
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="17">
+        <Item class="ModuleScript" referent="19">
           <Properties>
             <string name="Name">Kaiju</string>
             <string name="Source"><![CDATA[-- Kaiju
@@ -2410,9 +2919,9 @@ local TAIL = {
 }
 
 type Callbacks = {
-	onStomp: ((strength: number) -> ())?,
+	onStomp: ((strength: number, foot: BasePart?) -> ())?,
 	onRoar: (() -> ())?,
-	onFire: (() -> ())?,
+	onFire: ((fireball: BasePart) -> ())?,
 	onCaught: (() -> ())?,
 	onFireballHit: (() -> ())?,
 }
@@ -2468,6 +2977,8 @@ function Kaiju.new(parent: Instance, callbacks: Callbacks)
 	self.partList = {} :: { BasePart }
 	self.cfBuffer = {} :: { CFrame }
 	self.plates = {} :: { BasePart }
+	self.feet = {} :: { [string]: BasePart }
+	self.headPart = nil :: BasePart?
 	self.fireballs = {} :: { { part: BasePart, vel: Vector3, life: number } }
 	self.parent = parent
 
@@ -2549,7 +3060,7 @@ function Kaiju:_build()
 
 	-- Head (pivot at the base of the neck)
 	self:_add("head", "ball", V(7.5, 9, 7.5), V(0.5, -1, 0), SKIN, nil, skin)
-	self:_add("head", "ball", V(9.5, 6.5, 7.2), V(5.5, 1.5, 0), SKIN, nil, skin)
+	self.headPart = self:_add("head", "ball", V(9.5, 6.5, 7.2), V(5.5, 1.5, 0), SKIN, nil, skin)
 	self:_add("head", "ball", V(7.5, 4.2, 5.8), V(10.5, 0.6, 0), SKIN, nil, skin)
 	self:_add("head", "block", V(5.5, 1.4, 7.4), V(6.5, 3.9, 0), SKIN_DARK, CFrame.Angles(0, 0, -0.12), skin)
 	for _, side in { 1, -1 } do
@@ -2579,7 +3090,7 @@ function Kaiju:_build()
 	for _, leg in { "legNear", "legFar" } do
 		self:_add(leg, "ball", V(8, 10.5, 6.2), V(0.5, -3, 0), SKIN, nil, skin)
 		self:_add(leg, "ball", V(5.2, 8.5, 5.2), V(1, -9, 0), SKIN_DARK, nil, skin)
-		self:_add(leg, "ball", V(8.5, 3.2, 6), V(2.6, -12.4, 0), SKIN_DARK, nil, skin)
+		self.feet[leg] = self:_add(leg, "ball", V(8.5, 3.2, 6), V(2.6, -12.4, 0), SKIN_DARK, nil, skin)
 		for c = -1, 1 do
 			self:_add(leg, "wedge", V(1, 1.2, 1.4), V(6.8, -13.4, c * 1.9), TOOTH, CFrame.Angles(0, math.rad(-90), 0))
 		end
@@ -2753,7 +3264,7 @@ function Kaiju:_spitFireball(target: Target)
 
 	table.insert(self.fireballs, { part = ball, vel = dir * Config.FIREBALL_SPEED, life = 3.5 })
 	if self.callbacks.onFire then
-		self.callbacks.onFire()
+		self.callbacks.onFire(ball)
 	end
 end
 
@@ -2877,7 +3388,9 @@ function Kaiju:update(dt: number, target: Target)
 		self.phase += dt * self.speed / (4.5 * S)
 		local after = math.cos(self.phase)
 		if (before > 0) ~= (after > 0) and self.callbacks.onStomp then
-			self.callbacks.onStomp(math.clamp(1 - math.abs(target.x - self.mouthPosition.X) / 140, 0.15, 1))
+			-- The leg swung forward (sin > 0 = near leg) is the one landing
+			local foot = math.sin(self.phase) > 0 and self.feet.legNear or self.feet.legFar
+			self.callbacks.onStomp(math.clamp(1 - math.abs(target.x - self.mouthPosition.X) / 140, 0.15, 1), foot)
 		end
 	end
 	self.bob = (1 - math.abs(math.sin(self.phase))) * 0.9 * S * self.walkBlend
@@ -2899,7 +3412,7 @@ return Kaiju
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="18">
+        <Item class="ModuleScript" referent="20">
           <Properties>
             <string name="Name">Obstacles</string>
             <string name="Source"><![CDATA[-- Obstacles
@@ -2925,6 +3438,8 @@ export type Callbacks = {
 	onBoost: () -> (),
 	onSpring: () -> (),
 	onStomp: () -> (),
+	onBonk: ((block: BasePart) -> ())?,
+	onCrumble: ((platform: BasePart) -> ())?,
 }
 
 export type PlayerInfo = {
@@ -3358,6 +3873,9 @@ function Obstacles:checkPlayer(dt: number, info: PlayerInfo)
 		local f = self.fallingByPart[floor]
 		if f and f.state == "Idle" then
 			f.state = "Shaking"
+			if self.callbacks.onCrumble then
+				self.callbacks.onCrumble(floor)
+			end
 			f.timer = 0
 		end
 	end
@@ -3424,6 +3942,9 @@ function Obstacles:_bonk(block: any)
 	if gui then
 		gui.Enabled = false
 	end
+	if self.callbacks.onBonk then
+		self.callbacks.onBonk(part)
+	end
 	local origin = block.origin :: CFrame
 	TweenService:Create(part, TweenInfo.new(0.08), { CFrame = origin + Vector3.new(0, 0.8, 0) }):Play()
 	task.delay(0.09, function()
@@ -3449,7 +3970,7 @@ return Obstacles
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="19">
+  <Item class="Workspace" referent="21">
     <Properties>
       <string name="Name">Workspace</string>
       <float name="Gravity">160</float>

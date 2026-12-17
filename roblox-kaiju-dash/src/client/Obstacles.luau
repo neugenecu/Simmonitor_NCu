@@ -21,6 +21,8 @@ export type Callbacks = {
 	onBoost: () -> (),
 	onSpring: () -> (),
 	onStomp: () -> (),
+	onBonk: ((block: BasePart) -> ())?,
+	onCrumble: ((platform: BasePart) -> ())?,
 }
 
 export type PlayerInfo = {
@@ -454,6 +456,9 @@ function Obstacles:checkPlayer(dt: number, info: PlayerInfo)
 		local f = self.fallingByPart[floor]
 		if f and f.state == "Idle" then
 			f.state = "Shaking"
+			if self.callbacks.onCrumble then
+				self.callbacks.onCrumble(floor)
+			end
 			f.timer = 0
 		end
 	end
@@ -519,6 +524,9 @@ function Obstacles:_bonk(block: any)
 	local gui = part:FindFirstChildOfClass("SurfaceGui")
 	if gui then
 		gui.Enabled = false
+	end
+	if self.callbacks.onBonk then
+		self.callbacks.onBonk(part)
 	end
 	local origin = block.origin :: CFrame
 	TweenService:Create(part, TweenInfo.new(0.08), { CFrame = origin + Vector3.new(0, 0.8, 0) }):Play()

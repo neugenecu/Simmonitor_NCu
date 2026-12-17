@@ -14,6 +14,10 @@ Run, jump and stomp your way through the obstacle course and reach your **house*
 - Timer, coin counter, progress bar (you vs. GRONK vs. home), a danger meter, and a "You made it home!" screen
 - Leaderboard: Wins, Coins and Best time (best times are saved once the game is published)
 - Multiplayer: every player gets their own kaiju chasing them
+- **Sound and music**: chase music that speeds up as GRONK closes in, a heartbeat when it's right behind you,
+  3D roars, stomps and fireball whooshes coming from the monster, coin pickups that rise in pitch in combos,
+  springs, crab squishes, block bonks, power-ups, checkpoint chimes, countdown beeps, a death sting
+  (the music goes muffled while you're down) and a victory fanfare. Toggle music with the button or **M**.
 
 Everything is built from code. There is no hand-made map, so the whole game is these scripts.
 
@@ -44,11 +48,13 @@ In a new **Baseplate** place, create these objects and paste in each file's cont
 | ServerScriptService | Folder | `KaijuDashServer` | |
 | ServerScriptService › KaijuDashServer | Script | `GameServer` | `src/server/GameServer.server.luau` |
 | ServerScriptService › KaijuDashServer | ModuleScript | `LevelBuilder` | `src/server/LevelBuilder.luau` |
+| ServerScriptService › KaijuDashServer | Script | `AudioFinder` | `src/server/AudioFinder.server.luau` |
 | StarterPlayer › StarterPlayerScripts | Folder | `KaijuDashClient` | |
 | StarterPlayerScripts › KaijuDashClient | LocalScript | `ClientMain` | `src/client/ClientMain.client.luau` |
 | StarterPlayerScripts › KaijuDashClient | ModuleScript | `Kaiju` | `src/client/Kaiju.luau` |
 | StarterPlayerScripts › KaijuDashClient | ModuleScript | `Hud` | `src/client/Hud.luau` |
 | StarterPlayerScripts › KaijuDashClient | ModuleScript | `Obstacles` | `src/client/Obstacles.luau` |
+| StarterPlayerScripts › KaijuDashClient | ModuleScript | `Audio` | `src/client/Audio.luau` |
 
 Then select **Workspace** and turn **StreamingEnabled** off. The script removes the template's Baseplate and SpawnLocation by itself.
 
@@ -58,6 +64,7 @@ Then select **Workspace** and turn **StreamingEnabled** off. The script removes 
 | --- | --- | --- | --- |
 | Run | A / D or ← / → | Left stick | Thumbstick |
 | Jump | Space (hold to jump higher) | A | Jump button |
+| Music on/off | M | | 🎵 button (bottom right) |
 
 ## The course
 
@@ -83,9 +90,33 @@ All the numbers are in `src/shared/Config.luau`:
 - **Too hard?** Lower `KAIJU_BASE_SPEED` / `KAIJU_MAX_SPEED`, or raise `KAIJU_START_GAP` and `KAIJU_GRACE_TIME`.
 - **Too easy?** Raise those speeds, or lower `FIREBALL_MIN_INTERVAL` / `FIREBALL_MAX_INTERVAL`.
 - **Bigger monster:** `KAIJU_SCALE`.
-- **Sounds:** the game ships silent. Paste audio asset ids into `Config.SOUNDS`
-  (`Roar`, `Stomp`, `Fireball`, `Coin`, `Jump`, `Spring`, `Win`, `Music`), e.g. `"rbxassetid://1234567"`.
-  Search the Creator Store's Audio section for sounds you're allowed to use.
+- **Volume:** `MUSIC_VOLUME` and `SFX_VOLUME`, plus a `volume` on each sound in `Config.AUDIO`.
+
+## Sound and music
+
+The game does not ship with fixed audio ids. When the server starts, `AudioFinder` looks up each sound in
+`Config.AUDIO` in the **Creator Store audio library** with keywords ("monster roar", "giant footstep",
+"coin pickup", "chase" music, …), using `AssetService:SearchAudioAsync`. The **Output** window lists
+what it picked:
+
+```
+[KaijuDash] Music -> "Some Chase Track" (rbxassetid://123..., search: "chase")
+[KaijuDash] Roar -> "Monster Roar 3" (rbxassetid://456..., search: "monster roar")
+```
+
+**To pick a sound yourself** (recommended once you've heard the defaults), find one in the Creator Store
+(Toolbox → Audio in Studio), copy its id, and paste it into that sound's `id` in `src/shared/Config.luau`:
+
+```lua
+Roar = { id = "rbxassetid://1234567", search = { ... } },
+```
+
+A sound with an `id` always uses it and skips the search. To turn searching off entirely, set
+`AUDIO_AUTO_SEARCH = false`.
+
+If nothing plays and Output says the audio search failed, turn on
+**Game Settings → Security → Enable Studio Access to API Services**. Searching uses Roblox's web services.
+You can also paste in ids by hand.
 
 The level layout is in `LevelBuilder.build()` in `src/server/LevelBuilder.luau`. Each section is a few lines such as
 `b:ground(150, 170)`, `b:crab(310, 340)` or `b:movingPlatform(...)`, so you can rearrange it or add sections.
@@ -104,10 +135,12 @@ src/
   shared/Config.luau            tuning numbers (ReplicatedStorage.KaijuDash)
   server/GameServer.server.luau spawning, checkpoints, coins, win detection, leaderstats, saving
   server/LevelBuilder.luau      builds the entire course, city backdrop and house out of Parts
+  server/AudioFinder.server.luau picks an audio id for every sound (Config id, or Creator Store search)
   client/ClientMain.client.luau side-scroll camera and controls, game loop, death and win sequence
   client/Kaiju.luau             the kaiju: built from parts, animated walk/roar/chomp, fireballs
   client/Obstacles.luau         coins, "!" blocks, springs, platforms, fire bars, crabs, hazards
   client/Hud.luau               timer, coins, progress bar, danger meter, banners, win screen
+  client/Audio.luau             sound effects, 3D kaiju sounds, adaptive music, heartbeat, muffle/duck
 ```
 
 The kaiju and the moving obstacles run on each player's own client, timed by the shared server clock.

@@ -54,17 +54,82 @@ Config.SPEED_BOOST_SPEED = 34
 Config.SPEED_BOOST_TIME = 6
 Config.FALLING_PLATFORM_DELAY = 0.6
 
--- Optional sounds. Paste any audio asset id you own or that is public, e.g. "rbxassetid://123456".
--- Left empty, the game simply plays no sound for that event.
-Config.SOUNDS = {
-	Roar = "",
-	Stomp = "",
-	Fireball = "",
-	Coin = "",
-	Jump = "",
-	Spring = "",
-	Win = "",
-	Music = "",
+--------------------------------------------------------------------------------
+-- Audio
+--
+-- Every sound has two ways to get an audio file:
+--   id     = an audio asset id you choose, e.g. "rbxassetid://1234567" or just 1234567.
+--            If set, it is always used.
+--   search = keywords. If `id` is empty and AUDIO_AUTO_SEARCH is on, the server searches the
+--            Creator Store audio library (AssetService:SearchAudioAsync) when the game starts and
+--            uses the best match. Check the Output window to see what was picked; if you don't
+--            like one, find a better sound in the Creator Store and paste its id into `id`.
+--
+-- min / max = allowed length in seconds for search results. volume = base loudness (0 to 1).
+--------------------------------------------------------------------------------
+
+Config.AUDIO_AUTO_SEARCH = true
+Config.MUSIC_VOLUME = 0.5 -- master volume for music
+Config.SFX_VOLUME = 0.8 -- master volume for sound effects
+
+Config.AUDIO = {
+	-- Background music: loops all game, speeds up as the kaiju gets close
+	Music = {
+		id = "",
+		music = true,
+		search = { "chase", "action chase", "8 bit action", "intense action", "epic action" },
+		min = 45,
+		max = 600,
+		volume = 0.45,
+	},
+	-- Fanfare when you get home
+	Win = { id = "", search = { "victory fanfare", "level complete", "fanfare", "victory" }, max = 10, volume = 0.8 },
+
+	-- The kaiju
+	Roar = {
+		id = "",
+		search = { "monster roar", "dinosaur roar", "creature roar", "roar" },
+		min = 1,
+		max = 6,
+		volume = 1,
+	},
+	Stomp = { id = "", search = { "giant footstep", "heavy footstep", "stomp", "thud" }, max = 3, volume = 0.9 },
+	Fireball = { id = "", search = { "fireball", "fire whoosh", "flame whoosh" }, max = 4, volume = 0.8 },
+	Burn = { id = "", search = { "fire hit", "sizzle", "burn" }, max = 4, volume = 0.6 },
+	Heartbeat = { id = "", search = { "heartbeat", "heart beat" }, min = 1, max = 8, volume = 0.7 },
+
+	-- The player and the course
+	Jump = { id = "", search = { "cartoon jump", "jump" }, max = 2, volume = 0.3 },
+	Coin = { id = "", search = { "coin pickup", "coin collect", "coin" }, max = 2, volume = 0.45 },
+	Bonk = { id = "", search = { "cartoon bonk", "bonk", "wood knock" }, max = 2, volume = 0.6 },
+	PowerUp = { id = "", search = { "power up", "powerup", "level up" }, max = 4, volume = 0.7 },
+	Spring = { id = "", search = { "boing", "spring boing", "cartoon spring" }, max = 3, volume = 0.7 },
+	Squish = { id = "", search = { "squish", "cartoon splat", "splat" }, max = 2, volume = 0.7 },
+	Crumble = { id = "", search = { "rock crumble", "crumble", "rubble" }, max = 4, volume = 0.5 },
+	Checkpoint = { id = "", search = { "checkpoint", "success chime", "chime" }, max = 4, volume = 0.7 },
+	Countdown = { id = "", search = { "countdown beep", "beep", "timer beep" }, max = 2, volume = 0.5 },
+	Death = { id = "", search = { "game over", "fail sound", "lose" }, max = 5, volume = 0.7 },
+}
+
+-- The order the server looks sounds up in (most important first)
+Config.AUDIO_ORDER = {
+	"Music",
+	"Roar",
+	"Stomp",
+	"Coin",
+	"Fireball",
+	"Win",
+	"Jump",
+	"Spring",
+	"Squish",
+	"Bonk",
+	"PowerUp",
+	"Checkpoint",
+	"Death",
+	"Burn",
+	"Countdown",
+	"Crumble",
+	"Heartbeat",
 }
 
 -- Save best times between sessions (needs a published game with Studio API access turned on)

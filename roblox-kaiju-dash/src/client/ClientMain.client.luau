@@ -6,7 +6,6 @@ local Debris = game:GetService("Debris")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
-local SoundService = game:GetService("SoundService")
 local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
@@ -26,6 +25,7 @@ local level = Workspace:WaitForChild("KaijuDashLevel")
 local Hud = require(script.Parent:WaitForChild("Hud"))
 local Kaiju = require(script.Parent:WaitForChild("Kaiju"))
 local Obstacles = require(script.Parent:WaitForChild("Obstacles"))
+local Audio = require(script.Parent:WaitForChild("Audio"))
 
 local START_X = level:GetAttribute("StartX") or 0
 local GOAL_X = level:GetAttribute("GoalX") or 905
@@ -36,35 +36,12 @@ localFolder.Name = "KaijuDashLocal"
 localFolder.Parent = Workspace
 
 --------------------------------------------------------------------------------
--- Sounds (all optional, see Config.SOUNDS)
+-- Audio (see Audio.luau and Config.AUDIO)
 --------------------------------------------------------------------------------
 
-local sounds: { [string]: Sound } = {}
-for name, id in Config.SOUNDS do
-	if id ~= "" then
-		local sound = Instance.new("Sound")
-		sound.Name = "KaijuDash_" .. name
-		sound.SoundId = id
-		sound.Volume = 0.6
-		sound.Parent = SoundService
-		sounds[name] = sound
-		if name == "Music" then
-			sound.Looped = true
-			sound.Volume = 0.3
-			sound:Play()
-		end
-	end
-end
-
-local function play(name: string, volume: number?)
-	local sound = sounds[name]
-	if sound then
-		if volume then
-			sound.Volume = volume
-		end
-		SoundService:PlayLocalSound(sound)
-	end
-end
+local audio = Audio.new()
+local coinCombo = 0
+local lastCoinTime = 0
 
 --------------------------------------------------------------------------------
 -- State
@@ -152,6 +129,9 @@ local function die(reason: string)
 	hud:flash(Color3.fromRGB(255, 40, 40), 0.45)
 	hud:setDanger(nil, Config.KAIJU_DANGER_GAP)
 	shake = math.max(shake, 1)
+	audio:play("Death")
+	audio:muffle(true)
+	audio:setDanger(0)
 	if kaiju.state ~= "Chomp" then
 		kaiju:idle()
 	end
@@ -192,7 +172,9 @@ local function celebrate(info: Hud.WinInfo)
 	kaiju:defeated()
 	hud:setDanger(nil, Config.KAIJU_DANGER_GAP)
 	hud:banner("HOME SWEET HOME!", Color3.fromRGB(255, 220, 90), 2.5, "GRONK can't get you here!")
-	play("Win")
+	audio:setDanger(0)
+	audio:duckMusic(0.25)
+	audio:play("Win")
 	if controls then
 		controls:Disable()
 	end
@@ -231,19 +213,20 @@ end
 --------------------------------------------------------------------------------
 
 kaiju = Kaiju.new(localFolder, {
-	onStomp = function(strength: number)
+	onStomp = function(strength: number, foot: BasePart?)
 		shake = math.max(shake, strength * 0.75)
-		play("Stomp", 0.25 + 0.5 * strength)
+		audio:play("Stomp", { parent = foot, rollOff = 70, volume = 0.5 + 0.5 * strength, vary = 0.08, maxLength = 2 })
 	end,
 	onRoar = function()
-		play("Roar")
+		audio:play("Roar", { parent = kaiju.headPart, rollOff = 90, vary = 0.05, maxLength = 4 })
 		shake = math.max(shake, 0.6)
 		if alive and not won and kaiju.state == "Chase" then
 			hud:banner("RUN!!", Color3.fromRGB(255, 150, 60), 1.1, "GRONK is awake!")
 		end
 	end,
-	onFire = function()
-		play("Fireball")
+	onFire = function(fireball: BasePart)
+		-- Attached to the fireball, so you hear it fly past (and it stops when the fireball is gone)
+		audio:play("Fireball", { parent = fireball, rollOff = 30, vary = 0.1 })
 	end,
 	onCaught = function()
 		shake = 1.6
@@ -255,6 +238,7 @@ kaiju = Kaiju.new(localFolder, {
 		end
 		slowUntil = os.clock() + Config.FIREBALL_SLOW_TIME
 		shake = math.max(shake, 0.8)
+		audio:play("Burn", { vary = 0.1, maxLength = 2 })
 		hud:flash(Color3.fromRGB(255, 140, 40), 0.55)
 		hud:banner("SCORCHED!", Color3.fromRGB(255, 150, 60), 0.9, "Fireball hit! You're slowed down!")
 		if root then
@@ -275,11 +259,16 @@ local obstacles = Obstacles.new(localFolder, {
 		runCoins += 1
 		hud:setCoins(runCoins)
 		Collected:FireServer(kind, id)
-		play("Coin", 0.5)
+		-- Coins grabbed in quick succession climb in pitch
+		local now = os.clock()
+		coinCombo = (now - lastCoinTime < 0.9) and math.min(coinCombo + 1, 10) or 0
+		lastCoinTime = now
+		audio:play("Coin", { pitch = 1 + coinCombo * 0.06 })
 	end,
 	onBoost = function()
 		boostUntil = os.clock() + Config.SPEED_BOOST_TIME
 		hud:banner("SPEED BOOTS!", Color3.fromRGB(120, 230, 255), 1.2, "Run, run, run!")
+		audio:play("PowerUp")
 		if root then
 			local sparkles = Instance.new("Sparkles")
 			sparkles.SparkleColor = Color3.fromRGB(120, 230, 255)
@@ -290,12 +279,18 @@ local obstacles = Obstacles.new(localFolder, {
 	onSpring = function()
 		noJumpCutUntil = os.clock() + 0.4
 		jumpCutAllowed = false
-		play("Spring")
+		audio:play("Spring", { vary = 0.05 })
 	end,
 	onStomp = function()
 		noJumpCutUntil = os.clock() + 0.4
 		jumpCutAllowed = false
-		play("Stomp", 0.4)
+		audio:play("Squish", { vary = 0.12 })
+	end,
+	onBonk = function()
+		audio:play("Bonk", { vary = 0.08 })
+	end,
+	onCrumble = function(platform: BasePart)
+		audio:play("Crumble", { parent = platform, rollOff = 40, vary = 0.12, maxLength = 1.5 })
 	end,
 })
 
@@ -327,12 +322,15 @@ local function onCharacterAdded(newCharacter: Model)
 	obstacles:resetLife()
 	local checkpointX = player:GetAttribute("CheckpointX") or START_X
 	kaiju:reset(checkpointX - Config.KAIJU_START_GAP)
-	hud:countdown(Config.KAIJU_GRACE_TIME)
+	audio:muffle(false)
+	hud:countdown(Config.KAIJU_GRACE_TIME, function()
+		audio:play("Countdown")
+	end)
 
 	hum.StateChanged:Connect(function(_, new)
 		if new == Enum.HumanoidStateType.Jumping then
 			jumpCutAllowed = os.clock() > noJumpCutUntil
-			play("Jump", 0.35)
+			audio:play("Jump", { vary = 0.06 })
 		end
 	end)
 	hum.Died:Connect(function()
@@ -345,6 +343,18 @@ local function onCharacterAdded(newCharacter: Model)
 	end)
 end
 
+-- Music on/off: button in the corner, or press M
+local function toggleMusic()
+	audio:setMusicEnabled(not audio:isMusicEnabled())
+	hud:setMusicButton(audio:isMusicEnabled())
+end
+hud.onMusicToggle = toggleMusic
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if not gameProcessed and input.KeyCode == Enum.KeyCode.M then
+		toggleMusic()
+	end
+end)
+
 player.CharacterAdded:Connect(onCharacterAdded)
 if player.Character then
 	task.spawn(onCharacterAdded, player.Character)
@@ -354,7 +364,7 @@ RunEvent.OnClientEvent:Connect(function(kind: string, data: any)
 	if kind == "Checkpoint" then
 		hud:banner("CHECKPOINT!", Color3.fromRGB(110, 230, 120), 1.4, "You'll come back here if you get caught")
 		obstacles:markCheckpoint(data)
-		play("Coin", 0.8)
+		audio:play("Checkpoint")
 	elseif kind == "Win" then
 		celebrate(data)
 	elseif kind == "RunReset" then
@@ -365,6 +375,7 @@ RunEvent.OnClientEvent:Connect(function(kind: string, data: any)
 		hud:hideWin()
 		obstacles:resetRun()
 		obstacles:resetCheckpointColors()
+		audio:duckMusic(1)
 		if door and doorColor then
 			door.Color = doorColor
 		end
@@ -468,6 +479,8 @@ RunService:BindToRenderStep("KaijuDashCamera", Enum.RenderPriority.Camera.Value 
 	local chasing = alive and not won and (kaiju.state == "Chase" or kaiju.state == "Chomp")
 	local danger = chasing and math.clamp(1 - (gap - 5) / 60, 0, 1) or 0
 	zoom = approach(zoom, Config.CAMERA_DISTANCE + danger * 10, 2, dt)
+	audio:setDanger(danger)
+	audio:update(dt)
 
 	shake = math.max(0, shake - dt * 2.2)
 	local amount = shake * shake * 1.3
