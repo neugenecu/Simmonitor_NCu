@@ -1,9 +1,11 @@
 -- Obstacles
 -- Brings the tagged course pieces to life for this player: spinning coins, "!" blocks, springs,
--- moving and crumbling platforms, fire bars, patrolling crabs and deadly hazards.
+-- moving and crumbling platforms, fire bars, patrolling critters, lava geysers, falling icicles and
+-- deadly hazards.
 --
--- Everything here runs on the client, so each player has their own crabs to stomp and their own
+-- Everything here runs on the client, so each player has their own critters to stomp and their own
 -- platforms to crumble. Moving things are driven by the shared server clock so they stay in sync.
+-- Only things near the player are animated, so the levels you are not playing cost nothing.
 
 local CollectionService = game:GetService("CollectionService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -14,6 +16,16 @@ local Config = require(ReplicatedStorage:WaitForChild("KaijuDash"):WaitForChild(
 
 local USED_BLOCK = Color3.fromRGB(130, 96, 64)
 local FIRE = Color3.fromRGB(255, 120, 30)
+local FIRE_LIGHT = Color3.fromRGB(255, 200, 60)
+local LAVA = Color3.fromRGB(255, 110, 30)
+
+-- Only things this close to the player (in studs along the lane) are animated and checked
+local ACTIVE_RANGE = 260
+
+local GEYSER_WARN = 0.8 -- seconds of bubbling before a geyser erupts
+local ICICLE_TRIGGER = 6 -- an icicle lets go when the player gets this close
+local ICICLE_SHAKE = 0.35 -- seconds it wobbles before dropping
+local ICICLE_GRAVITY = 170
 
 export type Callbacks = {
 	onDeath: (reason: string) -> (),
@@ -23,6 +35,8 @@ export type Callbacks = {
 	onStomp: () -> (),
 	onBonk: ((block: BasePart) -> ())?,
 	onCrumble: ((platform: BasePart) -> ())?,
+	onGeyser: ((vent: BasePart) -> ())?,
+	onIcicle: ((icicle: BasePart, landed: boolean) -> ())?,
 }
 
 export type PlayerInfo = {
@@ -47,6 +61,7 @@ function Obstacles.new(localFolder: Instance, callbacks: Callbacks)
 	self.callbacks = callbacks
 	self.localFolder = localFolder
 	self.coins = {} :: { any }
+	self.coinByPart = {} :: { [BasePart]: any }
 	self.blocks = {} :: { any }
 	self.springs = {} :: { [BasePart]: boolean }
 	self.platforms = {} :: { any }
@@ -55,13 +70,15 @@ function Obstacles.new(localFolder: Instance, callbacks: Callbacks)
 	self.fallingByPart = {} :: { [BasePart]: any }
 	self.fireBars = {} :: { any }
 	self.crabs = {} :: { any }
+	self.geysers = {} :: { any }
+	self.icicles = {} :: { any }
 	self.touchables = {} :: { BasePart }
 	self.overlapParams = OverlapParams.new()
 	self.overlapParams.FilterType = Enum.RaycastFilterType.Include
 	self.rayParams = RaycastParams.new()
 	self.rayParams.FilterType = Enum.RaycastFilterType.Exclude
 	self.springCooldown = 0
-	self.hazardCooldown = 0
+	self.focusX = 0
 
 	local function addTouchable(part: BasePart)
 		table.insert(self.touchables, part)
@@ -70,13 +87,16 @@ function Obstacles.new(localFolder: Instance, callbacks: Callbacks)
 
 	watchTag("Coin", function(inst)
 		local part = inst :: BasePart
-		table.insert(self.coins, {
+		local coin = {
 			part = part,
 			id = part:GetAttribute("CoinId"),
 			position = part.Position,
+			x = part.Position.X,
 			collected = false,
 			phase = part.Position.X * 0.15,
-		})
+		}
+		table.insert(self.coins, coin)
+		self.coinByPart[part] = coin
 		addTouchable(part)
 	end)
 
@@ -115,7 +135,14 @@ function Obstacles.new(localFolder: Instance, callbacks: Callbacks)
 
 	watchTag("FallingPlatform", function(inst)
 		local part = inst :: BasePart
-		local info = { part = part, origin = part.CFrame, state = "Idle", timer = 0, fallSpeed = 0 }
+		local info = {
+			part = part,
+			origin = part.CFrame,
+			transparency = part.Transparency,
+			state = "Idle",
+			timer = 0,
+			fallSpeed = 0,
+		}
 		table.insert(self.falling, info)
 		self.fallingByPart[part] = info
 	end)
@@ -123,6 +150,8 @@ function Obstacles.new(localFolder: Instance, callbacks: Callbacks)
 	watchTag("FireBar", function(inst)
 		local block = inst :: BasePart
 		local count = block:GetAttribute("Balls") or 5
+		local color1 = block:GetAttribute("Color1") or FIRE_LIGHT
+		local color2 = block:GetAttribute("Color2") or FIRE
 		local balls = {}
 		for i = 1, count do
 			local ball = Instance.new("Part")
@@ -135,11 +164,11 @@ function Obstacles.new(localFolder: Instance, callbacks: Callbacks)
 			ball.CanTouch = false
 			ball.CastShadow = false
 			ball.Material = Enum.Material.Neon
-			ball.Color = i % 2 == 0 and FIRE or Color3.fromRGB(255, 200, 60)
+			ball.Color = i % 2 == 0 and color2 or color1
 			ball.Parent = localFolder
 			if i == count then
 				local light = Instance.new("PointLight")
-				light.Color = FIRE
+				light.Color = color2
 				light.Range = 10
 				light.Parent = ball
 			end
@@ -152,6 +181,7 @@ function Obstacles.new(localFolder: Instance, callbacks: Callbacks)
 			start = block:GetAttribute("StartAngle") or 0,
 			spacing = 1.7,
 			cframes = table.create(count, CFrame.identity),
+			message = block:GetAttribute("DeathMessage") or "Burned by a fire bar!",
 		})
 	end)
 
@@ -163,9 +193,12 @@ function Obstacles.new(localFolder: Instance, callbacks: Callbacks)
 				table.insert(parts, d)
 			end
 		end
+		local body = model.PrimaryPart or parts[1]
 		table.insert(self.crabs, {
 			model = model,
 			parts = parts,
+			color = body and body.Color or Color3.fromRGB(232, 78, 52),
+			message = model:GetAttribute("DeathMessage") or "A crab pinched you!",
 			minX = model:GetAttribute("MinX"),
 			maxX = model:GetAttribute("MaxX"),
 			speed = model:GetAttribute("Speed") or 7,
@@ -174,6 +207,68 @@ function Obstacles.new(localFolder: Instance, callbacks: Callbacks)
 			halfH = model:GetAttribute("HalfHeight") or 1.2,
 			alive = true,
 			x = model:GetAttribute("MinX"),
+		})
+	end)
+
+	watchTag("Geyser", function(inst)
+		local vent = inst :: BasePart
+		local baseY = vent.Position.Y + vent.Size.Y / 2
+		-- The lava column only exists on this client and is resized every frame
+		local column = Instance.new("Part")
+		column.Name = "GeyserColumn"
+		column.Shape = Enum.PartType.Cylinder
+		column.Size = Vector3.new(0.2, 2.8, 2.8)
+		column.CFrame = CFrame.new(vent.Position.X, baseY, vent.Position.Z) * CFrame.Angles(0, 0, math.rad(90))
+		column.Anchored = true
+		column.CanCollide = false
+		column.CanQuery = false
+		column.CanTouch = false
+		column.CastShadow = false
+		column.Material = Enum.Material.Neon
+		column.Color = LAVA
+		column.Transparency = 1
+		column.Parent = localFolder
+		local sparks = Instance.new("ParticleEmitter")
+		sparks.Color = ColorSequence.new(Color3.fromRGB(255, 220, 90), Color3.fromRGB(255, 80, 20))
+		sparks.LightEmission = 1
+		sparks.Size = NumberSequence.new(0.6, 0)
+		sparks.Speed = NumberRange.new(8, 16)
+		sparks.Lifetime = NumberRange.new(0.4, 0.9)
+		sparks.SpreadAngle = Vector2.new(25, 25)
+		sparks.Acceleration = Vector3.new(0, -40, 0)
+		sparks.EmissionDirection = Enum.NormalId.Right -- the column's +X axis points up
+		sparks.Rate = 0
+		sparks.Parent = column
+		table.insert(self.geysers, {
+			vent = vent,
+			x = vent.Position.X,
+			z = vent.Position.Z,
+			baseY = baseY,
+			period = vent:GetAttribute("Period") or 3,
+			active = vent:GetAttribute("Active") or 1.2,
+			phase = vent:GetAttribute("Phase") or 0,
+			height = vent:GetAttribute("Height") or 16,
+			message = vent:GetAttribute("DeathMessage") or "A lava geyser got you!",
+			column = column,
+			sparks = sparks,
+			top = baseY, -- current top of the lava, for the hit test
+			erupting = false,
+			visible = false,
+		})
+	end)
+
+	watchTag("Icicle", function(inst)
+		local part = inst :: BasePart
+		table.insert(self.icicles, {
+			part = part,
+			origin = part.CFrame,
+			transparency = part.Transparency,
+			x = part.Position.X,
+			state = "Idle",
+			timer = 0,
+			speed = 0,
+			floorY = -20,
+			message = part:GetAttribute("DeathMessage") or "An icicle fell on you!",
 		})
 	end)
 
@@ -201,8 +296,15 @@ function Obstacles:resetLife()
 		info.timer = 0
 		info.fallSpeed = 0
 		info.part.CFrame = info.origin
-		info.part.Transparency = 0
+		info.part.Transparency = info.transparency
 		info.part.CanCollide = true
+	end
+	for _, icicle in self.icicles do
+		icicle.state = "Idle"
+		icicle.timer = 0
+		icicle.speed = 0
+		icicle.part.CFrame = icicle.origin
+		icicle.part.Transparency = icicle.transparency
 	end
 end
 
@@ -224,32 +326,43 @@ function Obstacles:resetRun()
 	end
 end
 
-function Obstacles:markCheckpoint(index: number)
-	local level = Workspace:FindFirstChild("KaijuDashLevel")
-	local flag = level and level:FindFirstChild("Checkpoints") and level.Checkpoints:FindFirstChild("Flag" .. index)
+local function checkpointFolder(levelIndex: number): Instance?
+	local levels = Workspace:FindFirstChild("KaijuDashLevels")
+	local level = levels and levels:FindFirstChild("Level" .. levelIndex)
+	return level and level:FindFirstChild("Checkpoints")
+end
+
+function Obstacles:markCheckpoint(levelIndex: number, index: number)
+	local folder = checkpointFolder(levelIndex)
+	if not folder then
+		return
+	end
+	local flag = folder:FindFirstChild("Flag" .. index)
 	if flag and flag:IsA("BasePart") then
 		flag.Color = Color3.fromRGB(80, 220, 100)
 	end
-	local spawn = level
-		and level:FindFirstChild("Checkpoints")
-		and level.Checkpoints:FindFirstChild("Checkpoint" .. index)
+	local spawn = folder:FindFirstChild("Checkpoint" .. index)
 	if spawn and spawn:IsA("BasePart") then
 		spawn.Color = Color3.fromRGB(80, 200, 255)
 	end
 end
 
 function Obstacles:resetCheckpointColors()
-	local level = Workspace:FindFirstChild("KaijuDashLevel")
-	local folder = level and level:FindFirstChild("Checkpoints")
-	if not folder then
+	local levels = Workspace:FindFirstChild("KaijuDashLevels")
+	if not levels then
 		return
 	end
-	for _, child in folder:GetChildren() do
-		if child:IsA("BasePart") then
-			if child.Name:match("^Flag") then
-				child.Color = Color3.fromRGB(220, 60, 60)
-			elseif child.Name:match("^Checkpoint%d") and child.Name ~= "Checkpoint1" then
-				child.Color = Color3.fromRGB(200, 200, 200)
+	for _, level in levels:GetChildren() do
+		local folder = level:FindFirstChild("Checkpoints")
+		if folder then
+			for _, child in folder:GetChildren() do
+				if child:IsA("BasePart") then
+					if child.Name:match("^Flag") then
+						child.Color = Color3.fromRGB(220, 60, 60)
+					elseif child.Name:match("^Checkpoint%d") and child.Name ~= "Checkpoint1" then
+						child.Color = Color3.fromRGB(200, 200, 200)
+					end
+				end
 			end
 		end
 	end
@@ -309,12 +422,20 @@ end
 -- Per-frame update
 --------------------------------------------------------------------------------
 
--- Animates everything that moves. Runs before physics every frame.
-function Obstacles:animate(dt: number, serverTime: number, info: PlayerInfo?)
+function Obstacles:_near(x: number): boolean
+	return math.abs(x - self.focusX) < ACTIVE_RANGE
+end
+
+-- Animates everything that moves near focusX (normally the player). Runs before physics every frame.
+function Obstacles:animate(dt: number, serverTime: number, info: PlayerInfo?, focusX: number?)
+	if focusX then
+		self.focusX = focusX
+	end
+
 	-- Spinning coins
 	local coinParts, coinCFrames = {}, {}
 	for _, coin in self.coins do
-		if not coin.collected then
+		if not coin.collected and self:_near(coin.x) then
 			table.insert(coinParts, coin.part)
 			table.insert(
 				coinCFrames,
@@ -330,6 +451,10 @@ function Obstacles:animate(dt: number, serverTime: number, info: PlayerInfo?)
 
 	-- Moving platforms
 	for _, p in self.platforms do
+		if not self:_near(p.origin.X) then
+			p.delta = Vector3.zero
+			continue
+		end
 		local w = 2 * math.pi / p.period
 		local offset = math.sin(serverTime * w + p.phase) * p.distance
 		local newPos = p.origin + p.axis * offset
@@ -339,6 +464,10 @@ function Obstacles:animate(dt: number, serverTime: number, info: PlayerInfo?)
 
 	-- Fire bars
 	for _, bar in self.fireBars do
+		if not self:_near(bar.block.Position.X) then
+			bar.dir = nil
+			continue
+		end
 		local angle = bar.start + serverTime * bar.speed
 		local dir = Vector3.new(math.cos(angle), math.sin(angle), 0)
 		local pivot = bar.block.Position
@@ -349,8 +478,11 @@ function Obstacles:animate(dt: number, serverTime: number, info: PlayerInfo?)
 		Workspace:BulkMoveTo(bar.balls, bar.cframes, Enum.BulkMoveMode.FireCFrameChanged)
 	end
 
-	-- Crabs scuttle back and forth
+	-- Critters scuttle back and forth
 	for _, crab in self.crabs do
+		if not self:_near(crab.minX) then
+			continue
+		end
 		local range = math.max(0.1, crab.maxX - crab.minX)
 		local travel = (serverTime * crab.speed) % (2 * range)
 		crab.x = crab.minX + (travel <= range and travel or 2 * range - travel)
@@ -378,9 +510,75 @@ function Obstacles:animate(dt: number, serverTime: number, info: PlayerInfo?)
 			f.timer += dt
 			f.fallSpeed += 80 * dt
 			f.part.CFrame = f.part.CFrame - Vector3.new(0, f.fallSpeed * dt, 0)
-			f.part.Transparency = math.min(1, f.timer / 1.2)
+			f.part.Transparency = math.min(1, f.transparency + f.timer / 1.2)
 			if f.timer > 1.2 then
 				f.state = "Gone"
+			end
+		end
+	end
+
+	-- Lava geysers: bubble, erupt, sink back down
+	for _, g in self.geysers do
+		if not self:_near(g.x) then
+			if g.visible then
+				g.visible = false
+				g.erupting = false
+				g.top = g.baseY
+				g.column.Transparency = 1
+				g.sparks.Rate = 0
+			end
+			continue
+		end
+		local t = (serverTime + g.phase) % g.period
+		local erupting = t < g.active
+		local h = 0
+		if erupting then
+			-- shoot up fast, hold, then drop back in the last 0.2s
+			local rise = math.clamp(t / 0.15, 0, 1)
+			local fall = math.clamp((g.active - t) / 0.2, 0, 1)
+			h = g.height * math.min(rise, fall) + math.sin(serverTime * 30) * 0.3
+		elseif t > g.period - GEYSER_WARN then
+			h = 0.6 + math.abs(math.sin(serverTime * 18)) * 0.8 -- warning bubbles
+		end
+		if erupting and not g.erupting and self.callbacks.onGeyser then
+			self.callbacks.onGeyser(g.vent)
+		end
+		g.erupting = erupting
+		g.top = g.baseY + math.max(h, 0)
+		if h > 0.05 then
+			local width = erupting and 2.8 or 2.2
+			g.column.Size = Vector3.new(h, width, width)
+			g.column.CFrame = CFrame.new(g.x, g.baseY + h / 2, g.z) * CFrame.Angles(0, 0, math.rad(90))
+			g.column.Transparency = erupting and 0.05 or 0.25
+			g.visible = true
+		else
+			g.column.Transparency = 1
+		end
+		g.sparks.Rate = erupting and 45 or 0
+	end
+
+	-- Icicles: shake, then drop and shatter
+	for _, icicle in self.icicles do
+		if icicle.state == "Shaking" then
+			icicle.timer += dt
+			icicle.part.CFrame = icicle.origin + Vector3.new((math.random() - 0.5) * 0.25, 0, 0)
+			if icicle.timer >= ICICLE_SHAKE then
+				icicle.state = "Falling"
+				icicle.part.CFrame = icicle.origin
+				icicle.speed = 0
+			end
+		elseif icicle.state == "Falling" then
+			icicle.speed += ICICLE_GRAVITY * dt
+			local nextCFrame = icicle.part.CFrame - Vector3.new(0, icicle.speed * dt, 0)
+			if nextCFrame.Position.Y - icicle.part.Size.Y / 2 <= icicle.floorY then
+				icicle.state = "Gone"
+				icicle.part.Transparency = 1
+				self:_poof(Vector3.new(icicle.x, icicle.floorY + 0.5, icicle.origin.Position.Z), icicle.part.Color)
+				if self.callbacks.onIcicle then
+					self.callbacks.onIcicle(icicle.part, true)
+				end
+			else
+				icicle.part.CFrame = nextCFrame
 			end
 		end
 	end
@@ -408,6 +606,13 @@ function Obstacles:_floorPart(info: PlayerInfo): BasePart?
 	return nil
 end
 
+-- The y of the first solid thing below a point (where an icicle smashes)
+function Obstacles:_groundBelow(from: Vector3, character: Model): number
+	self.rayParams.FilterDescendantsInstances = { character, self.localFolder }
+	local result = Workspace:Raycast(from, Vector3.new(0, -200, 0), self.rayParams)
+	return result and result.Position.Y or -20
+end
+
 -- Checks what the player is touching. Runs every frame while they are alive.
 function Obstacles:checkPlayer(dt: number, info: PlayerInfo)
 	local root = info.root
@@ -424,14 +629,13 @@ function Obstacles:checkPlayer(dt: number, info: PlayerInfo)
 		self.overlapParams
 	)
 	for _, part in touching do
-		if CollectionService:HasTag(part, "Coin") then
-			for _, coin in self.coins do
-				if coin.part == part and not coin.collected then
-					coin.collected = true
-					part.Transparency = 1
-					self:_poof(coin.position, Color3.fromRGB(255, 220, 60))
-					self.callbacks.onCoin("Coin", coin.id)
-				end
+		local coin = self.coinByPart[part]
+		if coin then
+			if not coin.collected then
+				coin.collected = true
+				part.Transparency = 1
+				self:_poof(coin.position, Color3.fromRGB(255, 220, 60))
+				self.callbacks.onCoin("Coin", coin.id)
 			end
 		elseif CollectionService:HasTag(part, "Hazard") then
 			self.callbacks.onDeath(part:GetAttribute("DeathMessage") or "Ouch!")
@@ -456,10 +660,10 @@ function Obstacles:checkPlayer(dt: number, info: PlayerInfo)
 		local f = self.fallingByPart[floor]
 		if f and f.state == "Idle" then
 			f.state = "Shaking"
+			f.timer = 0
 			if self.callbacks.onCrumble then
 				self.callbacks.onCrumble(floor)
 			end
-			f.timer = 0
 		end
 	end
 
@@ -488,7 +692,7 @@ function Obstacles:checkPlayer(dt: number, info: PlayerInfo)
 					local along = math.clamp(rel:Dot(bar.dir), bar.spacing * 0.5, length + 0.5)
 					local closest = bar.dir * along
 					if (rel - closest).Magnitude < 1.8 then
-						self.callbacks.onDeath("Burned by a fire bar!")
+						self.callbacks.onDeath(bar.message)
 						return
 					end
 				end
@@ -496,7 +700,7 @@ function Obstacles:checkPlayer(dt: number, info: PlayerInfo)
 		end
 	end
 
-	-- Crabs: stomp from above, or get pinched
+	-- Critters: stomp from above, or get pinched
 	for _, crab in self.crabs do
 		if crab.alive and math.abs(pos.X - crab.x) < crab.halfW + 1.1 then
 			local top = crab.baseY + crab.halfH
@@ -504,14 +708,46 @@ function Obstacles:checkPlayer(dt: number, info: PlayerInfo)
 			if feetY < top + 0.4 and headY > bottom then
 				if vel.Y < -1 and feetY > crab.baseY - 0.3 then
 					crab.alive = false
-					self:_poof(Vector3.new(crab.x, crab.baseY, 0), Color3.fromRGB(232, 78, 52))
+					self:_poof(Vector3.new(crab.x, crab.baseY, 0), crab.color)
 					setCrabVisible(crab, false)
 					root.AssemblyLinearVelocity = Vector3.new(vel.X, Config.STOMP_BOUNCE, 0)
 					self.callbacks.onStomp()
 				else
-					self.callbacks.onDeath("A crab pinched you!")
+					self.callbacks.onDeath(crab.message)
 					return
 				end
+			end
+		end
+	end
+
+	-- Lava geysers
+	for _, g in self.geysers do
+		if g.erupting and math.abs(pos.X - g.x) < 2.3 and feetY < g.top - 0.3 and headY > g.baseY then
+			self.callbacks.onDeath(g.message)
+			return
+		end
+	end
+
+	-- Icicles: let go when the player comes near, hurt if they land on a head
+	for _, icicle in self.icicles do
+		if icicle.state == "Idle" then
+			if pos.X > icicle.x - ICICLE_TRIGGER and pos.X < icicle.x + 2 then
+				icicle.state = "Shaking"
+				icicle.timer = 0
+				icicle.floorY = self:_groundBelow(icicle.origin.Position, info.character)
+				if self.callbacks.onIcicle then
+					self.callbacks.onIcicle(icicle.part, false)
+				end
+			end
+		elseif icicle.state == "Falling" then
+			local ip = icicle.part.Position
+			local halfY = icicle.part.Size.Y / 2
+			if math.abs(pos.X - ip.X) < 1.5 and ip.Y - halfY < headY and ip.Y + halfY > feetY then
+				icicle.state = "Gone"
+				icicle.part.Transparency = 1
+				self:_poof(ip, icicle.part.Color)
+				self.callbacks.onDeath(icicle.message)
+				return
 			end
 		end
 	end

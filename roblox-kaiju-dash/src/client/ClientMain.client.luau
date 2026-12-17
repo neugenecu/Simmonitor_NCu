@@ -1,6 +1,7 @@
 -- KaijuDashClient
 -- Runs the game for the local player: side-scrolling camera and controls, the kaiju chase,
--- obstacles, deaths, and the walk into your house when you win.
+-- obstacles, deaths, the walk into the shelter when you win, and switching between the themed
+-- levels (lighting, weather, music and monster colors).
 
 local Debris = game:GetService("Debris")
 local Players = game:GetService("Players")
@@ -14,22 +15,28 @@ if not game:IsLoaded() then
 end
 
 local player = Players.LocalPlayer
-local Config = require(ReplicatedStorage:WaitForChild("KaijuDash"):WaitForChild("Config"))
+local Shared = ReplicatedStorage:WaitForChild("KaijuDash")
+local Config = require(Shared:WaitForChild("Config"))
+local Levels = require(Shared:WaitForChild("Levels"))
 local remotes = ReplicatedStorage:WaitForChild("KaijuDashRemotes")
 local RunEvent = remotes:WaitForChild("RunEvent") :: RemoteEvent
 local RequestDeath = remotes:WaitForChild("RequestDeath") :: RemoteEvent
 local Collected = remotes:WaitForChild("Collected") :: RemoteEvent
 local RequestRestart = remotes:WaitForChild("RequestRestart") :: RemoteEvent
-local level = Workspace:WaitForChild("KaijuDashLevel")
+local levelsFolder = Workspace:WaitForChild("KaijuDashLevels")
 
 local Hud = require(script.Parent:WaitForChild("Hud"))
 local Kaiju = require(script.Parent:WaitForChild("Kaiju"))
 local Obstacles = require(script.Parent:WaitForChild("Obstacles"))
 local Audio = require(script.Parent:WaitForChild("Audio"))
 
-local START_X = level:GetAttribute("StartX") or 0
-local GOAL_X = level:GetAttribute("GoalX") or 905
 local LANE_Z = Config.LANE_Z
+
+-- The level being played (set by applyLevel)
+local currentLevel = 0
+local levelDef = Levels.list[1]
+local START_X = 0
+local GOAL_X = Levels.GOAL_OFFSET
 
 local localFolder = Instance.new("Folder")
 localFolder.Name = "KaijuDashLocal"
@@ -67,8 +74,11 @@ local zoom = Config.CAMERA_DISTANCE
 local shake = 0
 local snapCamera = true
 
-local door = level:FindFirstChild("Home") and level.Home:FindFirstChild("Door") :: BasePart?
-local doorColor = door and door.Color
+local door: BasePart? = nil
+local doorColor: Color3? = nil
+local newRun = true -- true until the first spawn of a run (shows the level name)
+local progress = { unlocked = 1, bests = {} :: { any } }
+local lastWin: any = nil
 
 local kaiju -- assigned below (callbacks refer to it)
 
@@ -166,12 +176,65 @@ local function confetti(center: Vector3)
 	end
 end
 
+local openLevelSelect -- defined below
+
+local function restartAt(index: number)
+	hud:hideWin()
+	hud:hideLevelSelect()
+	RequestRestart:FireServer(index)
+end
+
+local function showWinScreen(info: any)
+	lastWin = info
+	local index = info.level or currentLevel
+	local levelsButton = {
+		text = "🗺️ Levels",
+		callback = function()
+			hud:hideWin()
+			openLevelSelect()
+		end,
+	}
+	if info.isLast then
+		hud:showWin(info, {
+			text = "↻ RUN AGAIN",
+			callback = function()
+				restartAt(index)
+			end,
+		}, {
+			{
+				text = "▶ Level 1",
+				callback = function()
+					restartAt(1)
+				end,
+			},
+			levelsButton,
+		})
+	else
+		hud:showWin(info, {
+			text = "NEXT LEVEL ▶",
+			callback = function()
+				restartAt(index + 1)
+			end,
+		}, {
+			{
+				text = "↻ Replay",
+				callback = function()
+					restartAt(index)
+				end,
+			},
+			levelsButton,
+		})
+	end
+end
+
 local function celebrate(info: Hud.WinInfo)
 	won = true
 	finalTime = info.time
 	kaiju:defeated()
 	hud:setDanger(nil, Config.KAIJU_DANGER_GAP)
-	hud:banner("HOME SWEET HOME!", Color3.fromRGB(255, 220, 90), 2.5, "GRONK can't get you here!")
+	local cheer = levelDef.key == "City" and "HOME SWEET HOME!"
+		or string.format("SAFE IN %s!", string.upper(levelDef.goalName))
+	hud:banner(cheer, Color3.fromRGB(255, 220, 90), 2.5, "GRONK can't get you here!")
 	audio:setDanger(0)
 	audio:duckMusic(0.25)
 	audio:play("Win")
@@ -185,7 +248,8 @@ local function celebrate(info: Hud.WinInfo)
 	local myCharacter, myHumanoid, myRoot = character, humanoid, root
 	if myHumanoid and myRoot then
 		myHumanoid.WalkSpeed = Config.WALK_SPEED * 0.6
-		myHumanoid:MoveTo(Vector3.new(GOAL_X, myRoot.Position.Y, -5.2))
+		local doorZ = door and math.max(door.Position.Z + 1, -5.2) or -5.2
+		myHumanoid:MoveTo(Vector3.new(GOAL_X, myRoot.Position.Y, doorZ))
 		confetti(myRoot.Position + Vector3.new(0, 6, 0))
 	end
 
@@ -201,10 +265,7 @@ local function celebrate(info: Hud.WinInfo)
 				end
 			end
 		end
-		hud:showWin(info, function()
-			hud:hideWin()
-			RequestRestart:FireServer()
-		end)
+		showWinScreen(info)
 	end)
 end
 
@@ -239,17 +300,19 @@ kaiju = Kaiju.new(localFolder, {
 		slowUntil = os.clock() + Config.FIREBALL_SLOW_TIME
 		shake = math.max(shake, 0.8)
 		audio:play("Burn", { vary = 0.1, maxLength = 2 })
-		hud:flash(Color3.fromRGB(255, 140, 40), 0.55)
-		hud:banner("SCORCHED!", Color3.fromRGB(255, 150, 60), 0.9, "Fireball hit! You're slowed down!")
+		local fireColor = levelDef.kaiju.fire
+		hud:flash(fireColor, 0.55)
+		hud:banner(levelDef.hitText, fireColor, 0.9, "Fireball hit! You're slowed down!")
 		if root then
 			local fire = Instance.new("Fire")
 			fire.Size = 4
+			fire.Color = fireColor
+			fire.SecondaryColor = fireColor:Lerp(Color3.new(1, 1, 1), 0.5)
 			fire.Parent = root
 			Debris:AddItem(fire, Config.FIREBALL_SLOW_TIME)
 		end
 	end,
 })
-kaiju:setGoalX(GOAL_X)
 
 local obstacles = Obstacles.new(localFolder, {
 	onDeath = function(reason: string)
@@ -292,7 +355,143 @@ local obstacles = Obstacles.new(localFolder, {
 	onCrumble = function(platform: BasePart)
 		audio:play("Crumble", { parent = platform, rollOff = 40, vary = 0.12, maxLength = 1.5 })
 	end,
+	onGeyser = function(vent: BasePart)
+		audio:play("Geyser", { parent = vent, rollOff = 25, vary = 0.1, maxLength = 2 })
+	end,
+	onIcicle = function(icicle: BasePart, landed: boolean)
+		if landed then
+			audio:play("Icicle", { parent = icicle, rollOff = 30, vary = 0.1 })
+		else
+			audio:play("Icicle", { parent = icicle, rollOff = 20, volume = 0.35, pitch = 1.5, maxLength = 0.4 })
+		end
+	end,
 })
+
+--------------------------------------------------------------------------------
+-- Levels: lighting, weather, music and the monster's colors
+--------------------------------------------------------------------------------
+
+local weatherPart = Instance.new("Part")
+weatherPart.Name = "Weather"
+weatherPart.Anchored = true
+weatherPart.CanCollide = false
+weatherPart.CanQuery = false
+weatherPart.CanTouch = false
+weatherPart.Transparency = 1
+weatherPart.Parent = localFolder
+local weatherEmitter = Instance.new("ParticleEmitter")
+weatherEmitter.Enabled = false
+weatherEmitter.Shape = Enum.ParticleEmitterShape.Box
+weatherEmitter.ShapeStyle = Enum.ParticleEmitterShapeStyle.Volume
+weatherEmitter.Parent = weatherPart
+local weatherMode: string? = nil
+
+local function setWeather(def: any)
+	local w = def.weather
+	weatherMode = w and w.mode or nil
+	if not w then
+		weatherEmitter.Enabled = false
+		return
+	end
+	weatherEmitter.Color = ColorSequence.new(w.color)
+	weatherEmitter.LightEmission = w.lightEmission or 0
+	weatherEmitter.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, w.size[1]),
+		NumberSequenceKeypoint.new(0.5, w.size[2]),
+		NumberSequenceKeypoint.new(1, 0),
+	})
+	weatherEmitter.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1),
+		NumberSequenceKeypoint.new(0.15, 0.1),
+		NumberSequenceKeypoint.new(0.85, 0.2),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	weatherEmitter.Rate = w.rate
+	weatherEmitter.Speed = NumberRange.new(w.speed[1], w.speed[2])
+	weatherEmitter.Lifetime = NumberRange.new(w.lifetime[1], w.lifetime[2])
+	weatherEmitter.Acceleration = w.acceleration or Vector3.zero
+	weatherEmitter.SpreadAngle = Vector2.new(w.spread or 0, w.spread or 0)
+	weatherEmitter.RotSpeed = NumberRange.new(-60, 60)
+	if w.mode == "sky" then
+		weatherPart.Size = Vector3.new(170, 1, 70)
+		weatherEmitter.EmissionDirection = Enum.NormalId.Bottom
+	elseif w.mode == "ground" then
+		weatherPart.Size = Vector3.new(150, 1, 50)
+		weatherEmitter.EmissionDirection = Enum.NormalId.Top
+	else
+		weatherPart.Size = Vector3.new(130, 26, 40)
+		weatherEmitter.EmissionDirection = Enum.NormalId.Top
+	end
+	weatherEmitter.Enabled = true
+	weatherEmitter:Clear()
+end
+
+local function applyLevel(index: number)
+	index = math.clamp(index, 1, #Levels.list)
+	if index == currentLevel then
+		return
+	end
+	currentLevel = index
+	levelDef = Levels.list[index]
+	local folder = levelsFolder:FindFirstChild("Level" .. index)
+	START_X = folder and folder:GetAttribute("StartX") or Levels.origin(index)
+	GOAL_X = folder and folder:GetAttribute("GoalX") or (Levels.origin(index) + Levels.GOAL_OFFSET)
+
+	if door and doorColor then
+		door.Color = doorColor
+	end
+	local home = folder and folder:FindFirstChild("Home")
+	door = home and home:FindFirstChild("Door") :: BasePart?
+	doorColor = door and door.Color
+
+	kaiju:setTheme(levelDef)
+	kaiju:setGoalX(GOAL_X)
+	Levels.applyLighting(levelDef)
+	setWeather(levelDef)
+	audio:setTrack(levelDef.music)
+	hud:setLevel(index, levelDef.name, levelDef.emoji, levelDef.goalIcon or "🏠")
+end
+
+applyLevel(player:GetAttribute("Level") or 1)
+
+local function levelEntries()
+	local entries = {}
+	for i, def in Levels.list do
+		local best = progress.bests[i]
+		table.insert(entries, {
+			name = def.name,
+			emoji = def.emoji,
+			unlocked = i <= progress.unlocked,
+			best = typeof(best) == "number" and best or nil,
+			current = i == currentLevel,
+		})
+	end
+	return entries
+end
+
+function openLevelSelect()
+	hud:showLevelSelect(levelEntries(), function(index: number)
+		restartAt(index)
+	end)
+end
+
+hud.onLevelsButton = function()
+	if hud:isLevelSelectOpen() then
+		hud:hideLevelSelect()
+		if hud.onLevelSelectClosed then
+			hud.onLevelSelectClosed()
+		end
+	else
+		hud:hideWin()
+		openLevelSelect()
+	end
+end
+hud.onLevelSelectClosed = function()
+	-- Closed the menu while standing in the shelter: bring back the level-complete screen
+	if won and lastWin then
+		showWinScreen(lastWin)
+	end
+end
 
 --------------------------------------------------------------------------------
 -- Character lifecycle
@@ -307,6 +506,7 @@ local function onCharacterAdded(newCharacter: Model)
 		return
 	end
 
+	applyLevel(player:GetAttribute("Level") or currentLevel)
 	character, humanoid, root = newCharacter, hum, hrp
 	alive = true
 	won = player:GetAttribute("Won") == true
@@ -323,9 +523,20 @@ local function onCharacterAdded(newCharacter: Model)
 	local checkpointX = player:GetAttribute("CheckpointX") or START_X
 	kaiju:reset(checkpointX - Config.KAIJU_START_GAP)
 	audio:muffle(false)
+	local intro = nil
+	if newRun then
+		newRun = false
+		intro = string.format(
+			"%s Level %d: %s — run to %s!",
+			levelDef.emoji,
+			currentLevel,
+			levelDef.name,
+			levelDef.goalName
+		)
+	end
 	hud:countdown(Config.KAIJU_GRACE_TIME, function()
 		audio:play("Countdown")
-	end)
+	end, intro)
 
 	hum.StateChanged:Connect(function(_, new)
 		if new == Enum.HumanoidStateType.Jumping then
@@ -343,15 +554,20 @@ local function onCharacterAdded(newCharacter: Model)
 	end)
 end
 
--- Music on/off: button in the corner, or press M
+-- Music on/off: button in the corner, or press M. Level menu: button, or press L.
 local function toggleMusic()
 	audio:setMusicEnabled(not audio:isMusicEnabled())
 	hud:setMusicButton(audio:isMusicEnabled())
 end
 hud.onMusicToggle = toggleMusic
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
-	if not gameProcessed and input.KeyCode == Enum.KeyCode.M then
+	if gameProcessed then
+		return
+	end
+	if input.KeyCode == Enum.KeyCode.M then
 		toggleMusic()
+	elseif input.KeyCode == Enum.KeyCode.L then
+		hud.onLevelsButton()
 	end
 end)
 
@@ -363,14 +579,17 @@ end
 RunEvent.OnClientEvent:Connect(function(kind: string, data: any)
 	if kind == "Checkpoint" then
 		hud:banner("CHECKPOINT!", Color3.fromRGB(110, 230, 120), 1.4, "You'll come back here if you get caught")
-		obstacles:markCheckpoint(data)
+		obstacles:markCheckpoint(currentLevel, data)
 		audio:play("Checkpoint")
 	elseif kind == "Win" then
+		data.goalIcon = levelDef.goalIcon
 		celebrate(data)
 	elseif kind == "RunReset" then
 		won = false
 		finalTime = nil
+		lastWin = nil
 		runCoins = 0
+		newRun = true
 		hud:setCoins(0)
 		hud:hideWin()
 		obstacles:resetRun()
@@ -378,6 +597,20 @@ RunEvent.OnClientEvent:Connect(function(kind: string, data: any)
 		audio:duckMusic(1)
 		if door and doorColor then
 			door.Color = doorColor
+		end
+		if typeof(data) == "table" and typeof(data.level) == "number" then
+			applyLevel(data.level)
+		end
+	elseif kind == "Progress" then
+		if typeof(data) == "table" then
+			local before = progress.unlocked
+			progress.unlocked = data.unlocked or progress.unlocked
+			progress.bests = data.bests or progress.bests
+			if hud:isLevelSelectOpen() then
+				openLevelSelect() -- refresh
+			elseif progress.unlocked > before and before == 1 and not won then
+				hud:announce("🗺️ Saved progress loaded: press L to pick a level")
+			end
 		end
 	elseif kind == "Announce" then
 		hud:announce(data)
@@ -395,7 +628,7 @@ RunService.Stepped:Connect(function(_, dt)
 	if character and humanoid and root and root.Parent then
 		info = { character = character, root = root, humanoid = humanoid, alive = alive }
 	end
-	obstacles:animate(dt, serverTime, info)
+	obstacles:animate(dt, serverTime, info, info and info.root.Position.X or camX)
 
 	if not info then
 		kaiju:update(dt, { x = camX, y = 0, velX = 0, alive = false, root = nil })
@@ -490,6 +723,15 @@ RunService:BindToRenderStep("KaijuDashCamera", Enum.RenderPriority.Camera.Value 
 	camera.CFrame = CFrame.lookAt(eye, focus)
 	camera.FieldOfView = Config.CAMERA_FOV
 
+	-- Weather follows the camera
+	if weatherMode == "sky" then
+		weatherPart.CFrame = CFrame.new(camX + 10, camY + 45, -8)
+	elseif weatherMode == "ground" then
+		weatherPart.CFrame = CFrame.new(camX + 10, -4, -10)
+	elseif weatherMode then
+		weatherPart.CFrame = CFrame.new(camX + 8, camY + 8, -6)
+	end
+
 	-- HUD
 	if finalTime then
 		hud:setTimer(finalTime)
@@ -510,7 +752,7 @@ RunService:BindToRenderStep("KaijuDashCamera", Enum.RenderPriority.Camera.Value 
 
 	local now = os.clock()
 	if alive and now < slowUntil then
-		hud:setBoost("🔥 SCORCHED!")
+		hud:setBoost("🔥 " .. levelDef.hitText)
 	elseif alive and now < boostUntil then
 		hud:setBoost(string.format("⚡ SPEED BOOTS %ds", math.ceil(boostUntil - now)))
 	else

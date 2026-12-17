@@ -108,6 +108,31 @@ Config.AUDIO = {
 		max = 600,
 		volume = 0.45,
 	},
+	-- One track per world (the city uses "Music" above). If a world's track isn't found, "Music" plays.
+	MusicJungle = {
+		id = "",
+		music = true,
+		search = { "jungle adventure", "jungle drums", "tribal drums", "jungle" },
+		min = 45,
+		max = 600,
+		volume = 0.45,
+	},
+	MusicVolcano = {
+		id = "",
+		music = true,
+		search = { "volcano", "dark action", "boss battle", "intense drums" },
+		min = 45,
+		max = 600,
+		volume = 0.45,
+	},
+	MusicSnow = {
+		id = "",
+		music = true,
+		search = { "winter adventure", "snow", "ice level", "winter" },
+		min = 45,
+		max = 600,
+		volume = 0.45,
+	},
 	-- Fanfare when you get home
 	Win = { id = "", search = { "victory fanfare", "level complete", "fanfare", "victory" }, max = 10, volume = 0.8 },
 
@@ -135,6 +160,8 @@ Config.AUDIO = {
 	Checkpoint = { id = "", search = { "checkpoint", "success chime", "chime" }, max = 4, volume = 0.7 },
 	Countdown = { id = "", search = { "countdown beep", "beep", "timer beep" }, max = 2, volume = 0.5 },
 	Death = { id = "", search = { "game over", "fail sound", "lose" }, max = 5, volume = 0.7 },
+	Geyser = { id = "", search = { "fire burst", "flame burst", "lava burst", "steam burst" }, max = 4, volume = 0.6 },
+	Icicle = { id = "", search = { "ice crack", "ice break", "glass shatter" }, max = 3, volume = 0.6 },
 }
 
 -- The order the server looks sounds up in (most important first)
@@ -156,27 +183,481 @@ Config.AUDIO_ORDER = {
 	"Countdown",
 	"Crumble",
 	"Heartbeat",
+	"MusicJungle",
+	"MusicVolcano",
+	"MusicSnow",
+	"Geyser",
+	"Icicle",
 }
 
--- Save best times between sessions (needs a published game with Studio API access turned on)
+-- Save unlocked levels and best times between sessions
+-- (needs a published game with Studio API access turned on)
 Config.USE_DATASTORE = true
-Config.DATASTORE_NAME = "KaijuDashBestTimes_v1"
+Config.DATASTORE_NAME = "KaijuDashProgress_v1"
+
+-- Testing helper: set to true to open every level without beating the ones before it
+Config.UNLOCK_ALL_LEVELS = false
 
 return Config
 ]]></string>
         </Properties>
       </Item>
+      <Item class="ModuleScript" referent="5">
+        <Properties>
+          <string name="Name">Levels</string>
+          <string name="Source"><![CDATA[-- Levels
+-- The themed worlds of Kaiju Dash. Shared by the server (which builds each course with these colors
+-- and materials) and the client (lighting, weather, music, kaiju colors and the level menu).
+--
+-- Each level is built at its own stretch of the lane: level N starts at x = (N - 1) * SPACING.
+-- The course layouts themselves live in ServerScriptService/KaijuDashServer/LevelBuilder.
+
+local Levels = {}
+
+Levels.SPACING = 2000 -- studs between the start of one level and the next
+Levels.GOAL_OFFSET = 905 -- where the goal shelter sits, measured from the level's start
+
+local rgb = Color3.fromRGB
+
+export type Palette = {
+	grass: Color3,
+	grassMat: Enum.Material,
+	dirt: Color3,
+	dirtMat: Enum.Material,
+	brick: Color3,
+	brickMat: Enum.Material,
+	stone: Color3,
+	stoneMat: Enum.Material,
+	stoneDark: Color3,
+	stoneDarkMat: Enum.Material,
+	hazard: Color3,
+	hazardMat: Enum.Material,
+	hazardTransparency: number,
+	hazardMessage: string,
+	street: Color3,
+	streetMat: Enum.Material,
+	backGround: Color3,
+	backGroundMat: Enum.Material,
+	platform: Color3,
+	platformMat: Enum.Material,
+	crumbly: Color3,
+	crumblyMat: Enum.Material,
+	crumblyTransparency: number,
+	enemy: Color3,
+	enemyName: string,
+	enemyMessage: string,
+	spike: Color3,
+	spikeMat: Enum.Material,
+	spikeMessage: string,
+	bar1: Color3,
+	bar2: Color3,
+	barMessage: string,
+	barBlock: Color3,
+	barBlockMat: Enum.Material,
+	springPad: Color3,
+	wood: Color3,
+}
+
+Levels.list = {
+	----------------------------------------------------------------------------- 1
+	{
+		key = "City",
+		name = "Downtown Dash",
+		emoji = "🏙️",
+		goalName = "your house",
+		goalSign = "HOME",
+		goalIcon = "🏠",
+		music = "Music",
+		kaijuSpeed = 1.0, -- multiplies the kaiju's speeds
+		fireRate = 1.0, -- multiplies the time between fireballs (lower = more fireballs)
+		hitText = "SCORCHED!",
+		palette = {
+			grass = rgb(96, 186, 72),
+			grassMat = Enum.Material.Grass,
+			dirt = rgb(138, 92, 56),
+			dirtMat = Enum.Material.Ground,
+			brick = rgb(184, 92, 52),
+			brickMat = Enum.Material.Brick,
+			stone = rgb(156, 156, 168),
+			stoneMat = Enum.Material.Cobblestone,
+			stoneDark = rgb(110, 110, 124),
+			stoneDarkMat = Enum.Material.Slate,
+			hazard = rgb(255, 96, 24),
+			hazardMat = Enum.Material.Neon,
+			hazardTransparency = 0,
+			hazardMessage = "You fell into the lava!",
+			street = rgb(58, 60, 68),
+			streetMat = Enum.Material.Asphalt,
+			backGround = rgb(150, 150, 150),
+			backGroundMat = Enum.Material.Concrete,
+			platform = rgb(110, 90, 220),
+			platformMat = Enum.Material.SmoothPlastic,
+			crumbly = rgb(196, 150, 96),
+			crumblyMat = Enum.Material.Sandstone,
+			crumblyTransparency = 0,
+			enemy = rgb(232, 78, 52),
+			enemyName = "Crab",
+			enemyMessage = "A crab pinched you!",
+			spike = rgb(90, 92, 100),
+			spikeMat = Enum.Material.Metal,
+			spikeMessage = "Ouch! Spikes!",
+			bar1 = rgb(255, 120, 30),
+			bar2 = rgb(255, 200, 60),
+			barMessage = "Burned by a fire bar!",
+			barBlock = rgb(110, 110, 124),
+			barBlockMat = Enum.Material.Basalt,
+			springPad = rgb(235, 60, 70),
+			wood = rgb(150, 100, 60),
+		},
+		kaiju = {
+			skin = rgb(58, 82, 64),
+			dark = rgb(38, 56, 44),
+			belly = rgb(132, 140, 104),
+			plate = rgb(214, 206, 180),
+			glow = rgb(255, 150, 40),
+			eye = rgb(255, 220, 60),
+			fire = rgb(255, 110, 30),
+		},
+		lighting = {
+			ClockTime = 15.2,
+			Brightness = 2.4,
+			Ambient = rgb(95, 95, 110),
+			OutdoorAmbient = rgb(150, 150, 165),
+			atmosphere = {
+				Density = 0.2,
+				Offset = 0.05,
+				Color = rgb(205, 220, 240),
+				Decay = rgb(130, 150, 180),
+				Glare = 0.15,
+				Haze = 1,
+			},
+			color = { Saturation = 0.18, Contrast = 0.06, TintColor = rgb(255, 255, 255) },
+		},
+		weather = nil,
+	},
+	----------------------------------------------------------------------------- 2
+	{
+		key = "Jungle",
+		name = "Jungle Stampede",
+		emoji = "🌴",
+		goalName = "the treehouse",
+		goalSign = "TREEHOUSE",
+		goalIcon = "🛖",
+		music = "MusicJungle",
+		kaijuSpeed = 1.06,
+		fireRate = 0.92,
+		hitText = "SLIMED!",
+		palette = {
+			grass = rgb(58, 150, 48),
+			grassMat = Enum.Material.LeafyGrass,
+			dirt = rgb(92, 64, 40),
+			dirtMat = Enum.Material.Mud,
+			brick = rgb(176, 124, 72),
+			brickMat = Enum.Material.WoodPlanks,
+			stone = rgb(122, 88, 60),
+			stoneMat = Enum.Material.Wood,
+			stoneDark = rgb(76, 130, 58),
+			stoneDarkMat = Enum.Material.Grass,
+			hazard = rgb(66, 112, 64),
+			hazardMat = Enum.Material.Glass,
+			hazardTransparency = 0.1,
+			hazardMessage = "You sank in the swamp!",
+			street = rgb(112, 82, 52),
+			streetMat = Enum.Material.Ground,
+			backGround = rgb(70, 122, 52),
+			backGroundMat = Enum.Material.Grass,
+			platform = rgb(124, 82, 46),
+			platformMat = Enum.Material.Wood,
+			crumbly = rgb(112, 156, 70),
+			crumblyMat = Enum.Material.Grass,
+			crumblyTransparency = 0,
+			enemy = rgb(96, 46, 150),
+			enemyName = "Beetle",
+			enemyMessage = "A beetle bit you!",
+			spike = rgb(48, 92, 40),
+			spikeMat = Enum.Material.Wood,
+			spikeMessage = "Ouch! Thorns!",
+			bar1 = rgb(70, 170, 60),
+			bar2 = rgb(170, 220, 70),
+			barMessage = "Spinning thorns got you!",
+			barBlock = rgb(100, 70, 45),
+			barBlockMat = Enum.Material.Wood,
+			springPad = rgb(220, 50, 60),
+			wood = rgb(120, 80, 45),
+		},
+		kaiju = {
+			skin = rgb(72, 104, 50),
+			dark = rgb(46, 72, 36),
+			belly = rgb(152, 144, 92),
+			plate = rgb(196, 188, 140),
+			glow = rgb(160, 255, 80),
+			eye = rgb(255, 140, 40),
+			fire = rgb(140, 240, 70),
+		},
+		lighting = {
+			ClockTime = 16.8,
+			Brightness = 2.2,
+			Ambient = rgb(80, 100, 70),
+			OutdoorAmbient = rgb(130, 160, 120),
+			atmosphere = {
+				Density = 0.32,
+				Offset = 0.1,
+				Color = rgb(190, 220, 170),
+				Decay = rgb(90, 130, 80),
+				Glare = 0.3,
+				Haze = 1.6,
+			},
+			color = { Saturation = 0.25, Contrast = 0.05, TintColor = rgb(240, 255, 230) },
+		},
+		-- Fireflies drifting in the air
+		weather = {
+			mode = "air",
+			color = rgb(210, 255, 120),
+			lightEmission = 1,
+			size = { 0.15, 0.3 },
+			rate = 20,
+			speed = { 0.5, 2 },
+			lifetime = { 3, 6 },
+			acceleration = Vector3.new(0, 0.3, 0),
+			spread = 180,
+		},
+	},
+	----------------------------------------------------------------------------- 3
+	{
+		key = "Volcano",
+		name = "Volcano Valley",
+		emoji = "🌋",
+		goalName = "the bunker",
+		goalSign = "BUNKER",
+		goalIcon = "🛡️",
+		music = "MusicVolcano",
+		kaijuSpeed = 1.12,
+		fireRate = 0.84,
+		hitText = "SCORCHED!",
+		palette = {
+			grass = rgb(66, 60, 60),
+			grassMat = Enum.Material.Basalt,
+			dirt = rgb(96, 44, 32),
+			dirtMat = Enum.Material.CrackedLava,
+			brick = rgb(40, 34, 46),
+			brickMat = Enum.Material.Basalt,
+			stone = rgb(84, 74, 72),
+			stoneMat = Enum.Material.Basalt,
+			stoneDark = rgb(52, 46, 46),
+			stoneDarkMat = Enum.Material.Slate,
+			hazard = rgb(255, 90, 20),
+			hazardMat = Enum.Material.Neon,
+			hazardTransparency = 0,
+			hazardMessage = "You fell into the lava!",
+			street = rgb(52, 46, 46),
+			streetMat = Enum.Material.Basalt,
+			backGround = rgb(72, 56, 50),
+			backGroundMat = Enum.Material.Rock,
+			platform = rgb(64, 58, 64),
+			platformMat = Enum.Material.Basalt,
+			crumbly = rgb(112, 82, 62),
+			crumblyMat = Enum.Material.Rock,
+			crumblyTransparency = 0,
+			enemy = rgb(230, 104, 32),
+			enemyName = "Magma Crab",
+			enemyMessage = "A magma crab pinched you!",
+			spike = rgb(34, 28, 40),
+			spikeMat = Enum.Material.Basalt,
+			spikeMessage = "Ouch! Obsidian spikes!",
+			bar1 = rgb(255, 120, 30),
+			bar2 = rgb(255, 200, 60),
+			barMessage = "Burned by a fire bar!",
+			barBlock = rgb(52, 46, 46),
+			barBlockMat = Enum.Material.Basalt,
+			springPad = rgb(255, 150, 40),
+			wood = rgb(90, 60, 40),
+		},
+		kaiju = {
+			skin = rgb(52, 46, 50),
+			dark = rgb(30, 28, 30),
+			belly = rgb(112, 72, 60),
+			plate = rgb(120, 100, 92),
+			glow = rgb(255, 110, 20),
+			eye = rgb(255, 60, 30),
+			fire = rgb(255, 90, 20),
+		},
+		lighting = {
+			ClockTime = 18.1,
+			Brightness = 1.6,
+			Ambient = rgb(110, 60, 50),
+			OutdoorAmbient = rgb(160, 90, 70),
+			atmosphere = {
+				Density = 0.38,
+				Offset = 0.2,
+				Color = rgb(255, 150, 100),
+				Decay = rgb(120, 50, 40),
+				Glare = 0.6,
+				Haze = 2.2,
+			},
+			color = { Saturation = 0.2, Contrast = 0.12, TintColor = rgb(255, 225, 210) },
+		},
+		-- Embers rising from the ground
+		weather = {
+			mode = "ground",
+			color = rgb(255, 140, 40),
+			lightEmission = 1,
+			size = { 0.15, 0.35 },
+			rate = 50,
+			speed = { 6, 14 },
+			lifetime = { 3, 5 },
+			acceleration = Vector3.new(0, 2, 0),
+			spread = 25,
+		},
+	},
+	----------------------------------------------------------------------------- 4
+	{
+		key = "Snow",
+		name = "Frozen Peaks",
+		emoji = "❄️",
+		goalName = "the cabin",
+		goalSign = "CABIN",
+		goalIcon = "🏡",
+		music = "MusicSnow",
+		kaijuSpeed = 1.18,
+		fireRate = 0.76,
+		hitText = "FROZEN!",
+		palette = {
+			grass = rgb(240, 245, 255),
+			grassMat = Enum.Material.Snow,
+			dirt = rgb(150, 176, 204),
+			dirtMat = Enum.Material.Glacier,
+			brick = rgb(170, 212, 240),
+			brickMat = Enum.Material.Ice,
+			stone = rgb(190, 200, 216),
+			stoneMat = Enum.Material.Rock,
+			stoneDark = rgb(232, 240, 250),
+			stoneDarkMat = Enum.Material.Snow,
+			hazard = rgb(70, 150, 225),
+			hazardMat = Enum.Material.Glass,
+			hazardTransparency = 0.15,
+			hazardMessage = "You fell into the freezing water!",
+			street = rgb(226, 232, 242),
+			streetMat = Enum.Material.Snow,
+			backGround = rgb(236, 242, 250),
+			backGroundMat = Enum.Material.Snow,
+			platform = rgb(150, 202, 240),
+			platformMat = Enum.Material.Ice,
+			crumbly = rgb(196, 228, 250),
+			crumblyMat = Enum.Material.Ice,
+			crumblyTransparency = 0.25,
+			enemy = rgb(240, 244, 255),
+			enemyName = "Snow Crab",
+			enemyMessage = "A snow crab pinched you!",
+			spike = rgb(180, 222, 250),
+			spikeMat = Enum.Material.Ice,
+			spikeMessage = "Ouch! Ice spikes!",
+			bar1 = rgb(120, 200, 255),
+			bar2 = rgb(220, 240, 255),
+			barMessage = "Frozen by an ice bar!",
+			barBlock = rgb(150, 170, 190),
+			barBlockMat = Enum.Material.Rock,
+			springPad = rgb(90, 170, 255),
+			wood = rgb(120, 84, 56),
+		},
+		kaiju = {
+			skin = rgb(200, 214, 230),
+			dark = rgb(150, 170, 192),
+			belly = rgb(236, 240, 246),
+			plate = rgb(176, 216, 250),
+			glow = rgb(90, 200, 255),
+			eye = rgb(80, 220, 255),
+			fire = rgb(120, 210, 255),
+		},
+		lighting = {
+			ClockTime = 10.5,
+			Brightness = 2.8,
+			Ambient = rgb(120, 130, 150),
+			OutdoorAmbient = rgb(170, 185, 210),
+			atmosphere = {
+				Density = 0.3,
+				Offset = 0.1,
+				Color = rgb(220, 235, 255),
+				Decay = rgb(170, 190, 220),
+				Glare = 0.2,
+				Haze = 1.4,
+			},
+			color = { Saturation = -0.05, Contrast = 0.05, TintColor = rgb(235, 245, 255) },
+		},
+		-- Falling snow
+		weather = {
+			mode = "sky",
+			color = rgb(255, 255, 255),
+			lightEmission = 0.4,
+			size = { 0.25, 0.5 },
+			rate = 140,
+			speed = { 6, 12 },
+			lifetime = { 6, 9 },
+			acceleration = Vector3.new(1.5, -1, 0),
+			spread = 15,
+		},
+	},
+}
+
+function Levels.get(index: number)
+	return Levels.list[math.clamp(index, 1, #Levels.list)]
+end
+
+function Levels.origin(index: number): number
+	return (index - 1) * Levels.SPACING
+end
+
+-- Which level a world x position belongs to
+function Levels.indexAt(x: number): number
+	return math.clamp(math.floor(x / Levels.SPACING) + 1, 1, #Levels.list)
+end
+
+-- Sets the sky, fog and color grading for a level. Runs on the server for the default look and on
+-- each client when that player changes level (lighting changes made on a client stay on that client).
+function Levels.applyLighting(def)
+	local Lighting = game:GetService("Lighting")
+	local light = def.lighting
+	Lighting.ClockTime = light.ClockTime
+	Lighting.Brightness = light.Brightness
+	Lighting.Ambient = light.Ambient
+	Lighting.OutdoorAmbient = light.OutdoorAmbient
+	Lighting.GlobalShadows = true
+
+	local atmosphere = Lighting:FindFirstChildOfClass("Atmosphere")
+	if not atmosphere then
+		atmosphere = Instance.new("Atmosphere")
+		atmosphere.Parent = Lighting
+	end
+	for key, value in light.atmosphere do
+		(atmosphere :: any)[key] = value
+	end
+
+	local cc = Lighting:FindFirstChild("KaijuDashColor") :: ColorCorrectionEffect?
+	if not cc then
+		local effect = Instance.new("ColorCorrectionEffect")
+		effect.Name = "KaijuDashColor"
+		effect.Parent = Lighting
+		cc = effect
+	end
+	for key, value in light.color do
+		(cc :: any)[key] = value
+	end
+end
+
+return Levels
+]]></string>
+        </Properties>
+      </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="5">
+  <Item class="ServerScriptService" referent="6">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Folder" referent="6">
+    <Item class="Folder" referent="7">
       <Properties>
         <string name="Name">KaijuDashServer</string>
       </Properties>
-      <Item class="Script" referent="7">
+      <Item class="Script" referent="8">
         <Properties>
           <string name="Name">AudioFinder</string>
           <token name="RunContext">0</token>
@@ -312,18 +793,17 @@ end
 ]]></string>
         </Properties>
       </Item>
-      <Item class="Script" referent="8">
+      <Item class="Script" referent="9">
         <Properties>
           <string name="Name">GameServer</string>
           <token name="RunContext">0</token>
           <string name="Source"><![CDATA[-- GameServer
--- Builds the level, spawns players at their checkpoint, counts coins, and decides who made it home.
--- The kaiju itself runs on each player's own client (every player gets a personal kaiju chasing them),
--- which keeps the chase smooth even with lag.
+-- Builds every level, spawns players at their checkpoint, counts coins, unlocks the next level when
+-- a player reaches the goal, and saves progress. The kaiju itself runs on each player's own client
+-- (every player gets a personal kaiju chasing them), which keeps the chase smooth even with lag.
 
 local CollectionService = game:GetService("CollectionService")
 local DataStoreService = game:GetService("DataStoreService")
-local Lighting = game:GetService("Lighting")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
@@ -333,6 +813,7 @@ Players.CharacterAutoLoads = false
 
 local Shared = ReplicatedStorage:WaitForChild("KaijuDash")
 local Config = require(Shared:WaitForChild("Config"))
+local Levels = require(Shared:WaitForChild("Levels"))
 local LevelBuilder = require(script.Parent:WaitForChild("LevelBuilder"))
 
 --------------------------------------------------------------------------------
@@ -349,30 +830,11 @@ for _, name in { "Baseplate", "SpawnLocation" } do
 	end
 end
 
-Lighting.ClockTime = 15.2
-Lighting.Brightness = 2.4
-Lighting.Ambient = Color3.fromRGB(95, 95, 110)
-Lighting.OutdoorAmbient = Color3.fromRGB(150, 150, 165)
-Lighting.GlobalShadows = true
-if not Lighting:FindFirstChildOfClass("Atmosphere") then
-	local atmosphere = Instance.new("Atmosphere")
-	atmosphere.Density = 0.2
-	atmosphere.Offset = 0.05
-	atmosphere.Color = Color3.fromRGB(205, 220, 240)
-	atmosphere.Decay = Color3.fromRGB(130, 150, 180)
-	atmosphere.Glare = 0.15
-	atmosphere.Haze = 1
-	atmosphere.Parent = Lighting
-end
-if not Lighting:FindFirstChild("KaijuDashColor") then
-	local cc = Instance.new("ColorCorrectionEffect")
-	cc.Name = "KaijuDashColor"
-	cc.Saturation = 0.18
-	cc.Contrast = 0.06
-	cc.Parent = Lighting
-end
+-- Default look (each client switches the lighting to match the level its player is on)
+Levels.applyLighting(Levels.list[1])
 
-local level = LevelBuilder.build()
+local levels = LevelBuilder.build()
+local LEVEL_COUNT = #levels
 
 --------------------------------------------------------------------------------
 -- Remotes
@@ -386,10 +848,11 @@ local function newRemote(name: string): RemoteEvent
 	r.Parent = remotes
 	return r
 end
-local RunEvent = newRemote("RunEvent") -- server -> client: "Checkpoint", "Win", "RunReset", "Announce"
+-- server -> client: "Checkpoint", "Win", "RunReset", "Announce", "Progress"
+local RunEvent = newRemote("RunEvent")
 local RequestDeath = newRemote("RequestDeath") -- client -> server: caught by the kaiju, spikes, lava...
 local Collected = newRemote("Collected") -- client -> server: ("Coin" | "Block", id)
-local RequestRestart = newRemote("RequestRestart") -- client -> server: start a fresh run
+local RequestRestart = newRemote("RequestRestart") -- client -> server: (levelIndex?) start a fresh run
 remotes.Parent = ReplicatedStorage
 
 --------------------------------------------------------------------------------
@@ -411,6 +874,9 @@ end
 --------------------------------------------------------------------------------
 
 type RunState = {
+	level: number,
+	unlocked: number,
+	bests: { [number]: number },
 	checkpoint: number,
 	runStart: number,
 	coins: { [number]: boolean },
@@ -418,18 +884,17 @@ type RunState = {
 	runCoins: number,
 	deaths: number,
 	won: boolean,
-	bestTime: number?,
 }
 
 local states: { [Player]: RunState } = {}
 
-local bestStore: OrderedDataStore? = nil
+local progressStore: DataStore? = nil
 if Config.USE_DATASTORE then
 	local ok, store = pcall(function()
-		return DataStoreService:GetOrderedDataStore(Config.DATASTORE_NAME)
+		return DataStoreService:GetDataStore(Config.DATASTORE_NAME)
 	end)
 	if ok then
-		bestStore = store
+		progressStore = store
 	end
 end
 
@@ -443,11 +908,100 @@ local function getStat(player: Player, name: string): ValueBase?
 	return stats and stats:FindFirstChild(name) :: ValueBase?
 end
 
-local function setBestDisplay(player: Player, best: number?)
-	local stat = getStat(player, "Best") :: StringValue?
-	if stat then
-		stat.Value = best and formatTime(best) or "--"
+-- Tells the client which levels are open and its best times (for the level menu)
+local function sendProgress(player: Player)
+	local state = states[player]
+	if not state then
+		return
 	end
+	local bests = {}
+	for i = 1, LEVEL_COUNT do
+		bests[i] = state.bests[i] or false -- false keeps the array without holes over the network
+	end
+	player:SetAttribute("Unlocked", state.unlocked)
+	local stat = getStat(player, "Level") :: IntValue?
+	if stat then
+		stat.Value = state.unlocked
+	end
+	RunEvent:FireClient(player, "Progress", { unlocked = state.unlocked, bests = bests, count = LEVEL_COUNT })
+end
+
+local function loadProgress(player: Player)
+	local store = progressStore
+	if not store then
+		return
+	end
+	local ok, data = pcall(function()
+		return (store :: DataStore):GetAsync("u" .. player.UserId)
+	end)
+	local state = states[player]
+	if not state or not player.Parent then
+		return
+	end
+	if not ok then
+		warn("[KaijuDash] Could not load progress (publish the game and enable Studio API access to save):", data)
+		return
+	end
+	if typeof(data) ~= "table" then
+		return
+	end
+	if typeof(data.unlocked) == "number" then
+		state.unlocked = math.clamp(math.max(state.unlocked, math.floor(data.unlocked)), 1, LEVEL_COUNT)
+	end
+	if typeof(data.bests) == "table" then
+		for key, ms in data.bests do
+			local index = tonumber(key)
+			if index and typeof(ms) == "number" and index >= 1 and index <= LEVEL_COUNT then
+				local seconds = ms / 1000
+				if not state.bests[index] or seconds < state.bests[index] then
+					state.bests[index] = seconds
+				end
+			end
+		end
+	end
+	sendProgress(player)
+end
+
+local function saveProgress(player: Player)
+	local store = progressStore
+	local state = states[player]
+	if not store or not state then
+		return
+	end
+	local unlocked = state.unlocked
+	local bests = {}
+	for index, seconds in state.bests do
+		bests[tostring(index)] = math.floor(seconds * 1000)
+	end
+	task.spawn(function()
+		local ok, err = pcall(function()
+			(store :: DataStore):UpdateAsync("u" .. player.UserId, function(old)
+				local merged = { unlocked = unlocked, bests = {} }
+				if typeof(old) == "table" then
+					if typeof(old.unlocked) == "number" then
+						merged.unlocked = math.max(merged.unlocked, old.unlocked)
+					end
+					if typeof(old.bests) == "table" then
+						for key, ms in old.bests do
+							if typeof(ms) == "number" then
+								merged.bests[key] = ms
+							end
+						end
+					end
+				end
+				for key, ms in bests do
+					local previous = merged.bests[key]
+					if not previous or ms < previous then
+						merged.bests[key] = ms
+					end
+				end
+				return merged
+			end)
+		end)
+		if not ok then
+			warn("[KaijuDash] Could not save progress (publish the game and enable Studio API access to save):", err)
+		end
+	end)
 end
 
 local function spawnPlayer(player: Player)
@@ -455,8 +1009,10 @@ local function spawnPlayer(player: Player)
 	if not state or not player.Parent then
 		return
 	end
+	local level = levels[state.level]
 	local spawn = level.checkpoints[state.checkpoint] or level.checkpoints[1]
 	player.RespawnLocation = spawn
+	player:SetAttribute("Level", state.level)
 	player:SetAttribute("Checkpoint", state.checkpoint)
 	player:SetAttribute("CheckpointX", spawn.Position.X)
 	player:LoadCharacter()
@@ -481,10 +1037,13 @@ local function onCharacterAdded(player: Player, character: Model)
 	end)
 end
 
-local function startRun(player: Player)
+local function startRun(player: Player, levelIndex: number?)
 	local state = states[player]
 	if not state then
 		return
+	end
+	if levelIndex then
+		state.level = math.clamp(levelIndex, 1, state.unlocked)
 	end
 	state.checkpoint = 1
 	state.runStart = Workspace:GetServerTimeNow()
@@ -493,46 +1052,11 @@ local function startRun(player: Player)
 	state.runCoins = 0
 	state.deaths = 0
 	state.won = false
+	player:SetAttribute("Level", state.level)
 	player:SetAttribute("RunStart", state.runStart)
 	player:SetAttribute("Won", false)
-	RunEvent:FireClient(player, "RunReset")
+	RunEvent:FireClient(player, "RunReset", { level = state.level })
 	spawnPlayer(player)
-end
-
-local function loadBest(player: Player)
-	if not bestStore then
-		return
-	end
-	local store = bestStore :: OrderedDataStore
-	local ok, value = pcall(function()
-		return store:GetAsync(tostring(player.UserId))
-	end)
-	local state = states[player]
-	if ok and typeof(value) == "number" and state then
-		state.bestTime = value / 1000
-		setBestDisplay(player, state.bestTime)
-	end
-end
-
-local function saveBest(player: Player, seconds: number)
-	if not bestStore then
-		return
-	end
-	local store = bestStore :: OrderedDataStore
-	local ms = math.floor(seconds * 1000)
-	task.spawn(function()
-		local ok, err = pcall(function()
-			store:UpdateAsync(tostring(player.UserId), function(old)
-				if typeof(old) == "number" and old <= ms then
-					return nil
-				end
-				return ms
-			end)
-		end)
-		if not ok then
-			warn("[KaijuDash] Could not save best time (publish the game and enable Studio API access to save):", err)
-		end
-	end)
 end
 
 local function onPlayerAdded(player: Player)
@@ -540,6 +1064,9 @@ local function onPlayerAdded(player: Player)
 		return
 	end
 	states[player] = {
+		level = 1,
+		unlocked = if Config.UNLOCK_ALL_LEVELS then LEVEL_COUNT else 1,
+		bests = {},
 		checkpoint = 1,
 		runStart = Workspace:GetServerTimeNow(),
 		coins = {},
@@ -547,21 +1074,20 @@ local function onPlayerAdded(player: Player)
 		runCoins = 0,
 		deaths = 0,
 		won = false,
-		bestTime = nil,
 	}
 
 	local stats = Instance.new("Folder")
 	stats.Name = "leaderstats"
+	local level = Instance.new("IntValue")
+	level.Name = "Level"
+	level.Value = 1
+	level.Parent = stats
 	local wins = Instance.new("IntValue")
 	wins.Name = "Wins"
 	wins.Parent = stats
 	local coins = Instance.new("IntValue")
 	coins.Name = "Coins"
 	coins.Parent = stats
-	local best = Instance.new("StringValue")
-	best.Name = "Best"
-	best.Value = "--"
-	best.Parent = stats
 	stats.Parent = player
 	player.DevEnableMouseLock = false -- shift-lock would spin the character away from the side view
 
@@ -569,20 +1095,18 @@ local function onPlayerAdded(player: Player)
 		onCharacterAdded(player, character)
 	end)
 
-	task.spawn(loadBest, player)
-	startRun(player)
+	startRun(player, 1)
+	sendProgress(player)
+	task.spawn(loadProgress, player)
 end
 
 Players.PlayerAdded:Connect(onPlayerAdded)
 for _, player in Players:GetPlayers() do
 	task.spawn(onPlayerAdded, player)
 end
-Players.PlayerRemoving:Connect(function(player)
-	states[player] = nil
-end)
 
 --------------------------------------------------------------------------------
--- Touch triggers: checkpoints and the front door of home
+-- Touch triggers: checkpoints and each level's goal
 --------------------------------------------------------------------------------
 
 local function playerFromHit(hit: BasePart): (Player?, Humanoid?)
@@ -600,14 +1124,18 @@ end
 
 for _, trigger in CollectionService:GetTagged("CheckpointTrigger") do
 	local index = trigger:GetAttribute("Index") :: number
+	local levelIndex = trigger:GetAttribute("Level") :: number
 	trigger.Touched:Connect(function(hit)
 		local player = playerFromHit(hit)
 		local state = player and states[player]
-		if not player or not state or state.won or index <= state.checkpoint then
+		if not player or not state or state.won or state.level ~= levelIndex or index <= state.checkpoint then
+			return
+		end
+		local spawn = levels[levelIndex].checkpoints[index]
+		if not spawn then
 			return
 		end
 		state.checkpoint = index
-		local spawn = level.checkpoints[index]
 		player.RespawnLocation = spawn
 		player:SetAttribute("Checkpoint", index)
 		player:SetAttribute("CheckpointX", spawn.Position.X)
@@ -615,30 +1143,44 @@ for _, trigger in CollectionService:GetTagged("CheckpointTrigger") do
 	end)
 end
 
-level.goal.Touched:Connect(function(hit)
-	local player = playerFromHit(hit)
-	local state = player and states[player]
-	if not player or not state or state.won then
+local function onGoal(player: Player, levelIndex: number)
+	local state = states[player]
+	if not state or state.won or state.level ~= levelIndex then
 		return
 	end
 	state.won = true
 	player:SetAttribute("Won", true)
 	local elapsed = Workspace:GetServerTimeNow() - state.runStart
+	local def = levels[levelIndex].def
 
 	local wins = getStat(player, "Wins") :: IntValue?
 	if wins then
 		wins.Value += 1
 	end
-	local isNewBest = state.bestTime == nil or elapsed < (state.bestTime :: number)
+	local previousBest = state.bests[levelIndex]
+	local isNewBest = previousBest == nil or elapsed < previousBest
 	if isNewBest then
-		state.bestTime = elapsed
-		setBestDisplay(player, elapsed)
-		saveBest(player, elapsed)
+		state.bests[levelIndex] = elapsed
 	end
+	local isLast = levelIndex >= LEVEL_COUNT
+	local newlyUnlocked = false
+	if not isLast and state.unlocked < levelIndex + 1 then
+		state.unlocked = levelIndex + 1
+		newlyUnlocked = true
+	end
+	if isNewBest or newlyUnlocked then
+		saveProgress(player)
+	end
+	sendProgress(player)
 
 	RunEvent:FireClient(player, "Win", {
+		level = levelIndex,
+		levelName = def.name,
+		goalName = def.goalName,
+		isLast = isLast,
+		unlockedNext = newlyUnlocked,
 		time = elapsed,
-		best = state.bestTime,
+		best = state.bests[levelIndex],
 		newBest = isNewBest,
 		coins = state.runCoins,
 		deaths = state.deaths,
@@ -648,11 +1190,27 @@ level.goal.Touched:Connect(function(hit)
 			RunEvent:FireClient(
 				other,
 				"Announce",
-				string.format("%s made it home in %s!", player.DisplayName, formatTime(elapsed))
+				string.format(
+					"%s reached %s (level %d) in %s!",
+					player.DisplayName,
+					def.goalName,
+					levelIndex,
+					formatTime(elapsed)
+				)
 			)
 		end
 	end
-end)
+end
+
+for _, level in levels do
+	local levelIndex = level.index
+	level.goal.Touched:Connect(function(hit)
+		local player = playerFromHit(hit)
+		if player then
+			onGoal(player, levelIndex)
+		end
+	end)
+end
 
 --------------------------------------------------------------------------------
 -- Client requests
@@ -707,57 +1265,66 @@ Collected.OnServerEvent:Connect(function(player, kind, id)
 end)
 
 local lastRestart: { [Player]: number } = {}
-RequestRestart.OnServerEvent:Connect(function(player)
+RequestRestart.OnServerEvent:Connect(function(player, levelIndex)
 	local now = os.clock()
-	if lastRestart[player] and now - lastRestart[player] < 1.5 then
+	if lastRestart[player] and now - lastRestart[player] < 1 then
 		return
 	end
 	lastRestart[player] = now
-	startRun(player)
+	local state = states[player]
+	if not state then
+		return
+	end
+	local target: number? = nil
+	if typeof(levelIndex) == "number" and levelIndex == levelIndex then -- (rejects NaN)
+		target = math.floor(levelIndex)
+		if target < 1 or target > state.unlocked then
+			return
+		end
+	end
+	startRun(player, target)
 end)
+
 Players.PlayerRemoving:Connect(function(player)
+	states[player] = nil
 	lastRestart[player] = nil
 end)
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="9">
+      <Item class="ModuleScript" referent="10">
         <Properties>
           <string name="Name">LevelBuilder</string>
           <string name="Source"><![CDATA[-- LevelBuilder
--- Builds the whole side-scrolling course out of plain Parts, so the game needs no hand-made map.
--- The course runs along +X. Players run on the Z = 0 "lane"; scenery sits behind it (negative Z),
--- and the camera looks at it from +Z.
+-- Builds every level out of plain Parts, so the game needs no hand-made map.
+--
+-- Each course runs along +X. Players run on the Z = 0 "lane"; scenery sits behind it (negative Z)
+-- and the camera looks at it from +Z. Level N is built starting at x = (N - 1) * Levels.SPACING,
+-- and its colors and materials come from its theme in ReplicatedStorage/KaijuDash/Levels.
 --
 -- Interactive pieces are marked with CollectionService tags and attributes. The client script
 -- (KaijuDashClient/Obstacles) finds them by tag and brings them to life for each player.
+--
+-- All coordinates passed to the Builder methods are LOCAL to the level (0 = level start,
+-- 905 = the goal), so layouts can be written without caring where the level ends up.
 
 local CollectionService = game:GetService("CollectionService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
+
+local Levels = require(ReplicatedStorage:WaitForChild("KaijuDash"):WaitForChild("Levels"))
 
 local LevelBuilder = {}
 
 local LANE_DEPTH = 10 -- how deep (along Z) the walkable lane is
 local LEVEL_MIN_X = -200
 local LEVEL_MAX_X = 1100
-local HOUSE_X = 905
+local GOAL_X = Levels.GOAL_OFFSET
 
 local C = {
-	Grass = Color3.fromRGB(96, 186, 72),
-	Dirt = Color3.fromRGB(138, 92, 56),
-	Brick = Color3.fromRGB(184, 92, 52),
 	Mystery = Color3.fromRGB(255, 198, 44),
-	Stone = Color3.fromRGB(156, 156, 168),
-	StoneDark = Color3.fromRGB(110, 110, 124),
-	Lava = Color3.fromRGB(255, 96, 24),
-	Street = Color3.fromRGB(58, 60, 68),
-	Line = Color3.fromRGB(240, 210, 70),
 	Coin = Color3.fromRGB(255, 208, 48),
-	SpringPad = Color3.fromRGB(235, 60, 70),
 	Metal = Color3.fromRGB(90, 92, 100),
-	Platform = Color3.fromRGB(110, 90, 220),
-	Crumbly = Color3.fromRGB(196, 150, 96),
-	Crab = Color3.fromRGB(232, 78, 52),
 	White = Color3.fromRGB(250, 250, 250),
 	Black = Color3.fromRGB(20, 20, 24),
 	HouseWall = Color3.fromRGB(250, 232, 196),
@@ -765,12 +1332,14 @@ local C = {
 	Door = Color3.fromRGB(120, 72, 40),
 	Window = Color3.fromRGB(255, 236, 150),
 	Wood = Color3.fromRGB(150, 100, 60),
+	Brick = Color3.fromRGB(184, 92, 52),
 	Leaves = Color3.fromRGB(62, 150, 64),
 	Cloud = Color3.fromRGB(255, 255, 255),
+	Line = Color3.fromRGB(240, 210, 70),
 }
 
 --------------------------------------------------------------------------------
--- Generic helpers
+-- Generic helpers (absolute coordinates)
 --------------------------------------------------------------------------------
 
 local function newPart(parent: Instance, props: { [string]: any }, className: string?): BasePart
@@ -786,55 +1355,9 @@ local function newPart(parent: Instance, props: { [string]: any }, className: st
 	return p
 end
 
--- A box spanning x0..x1 and y0..y1, centred on the lane (or on zCenter) with the given depth.
-local function box(
-	parent: Instance,
-	name: string,
-	x0: number,
-	x1: number,
-	y0: number,
-	y1: number,
-	color: Color3,
-	material: Enum.Material?,
-	depth: number?,
-	zCenter: number?
-): BasePart
-	local d = depth or LANE_DEPTH
-	return newPart(parent, {
-		Name = name,
-		Size = Vector3.new(x1 - x0, y1 - y0, d),
-		Position = Vector3.new((x0 + x1) / 2, (y0 + y1) / 2, zCenter or 0),
-		Color = color,
-		Material = material or Enum.Material.SmoothPlastic,
-	})
-end
-
-local function ellipsoid(
-	parent: Instance,
-	name: string,
-	size: Vector3,
-	cframe: CFrame,
-	color: Color3,
-	material: Enum.Material?
-): BasePart
-	local p = newPart(parent, {
-		Name = name,
-		Size = size,
-		CFrame = cframe,
-		Color = color,
-		Material = material or Enum.Material.SmoothPlastic,
-		CanCollide = false,
-	})
-	local mesh = Instance.new("SpecialMesh")
-	mesh.MeshType = Enum.MeshType.Sphere
-	mesh.Parent = p
-	return p
-end
-
--- Puts text on the face of a part that the camera sees (+Z, which Roblox calls "Back").
 local function addLabel(part: BasePart, text: string, textColor: Color3, strokeColor: Color3?)
 	local gui = Instance.new("SurfaceGui")
-	gui.Face = Enum.NormalId.Back
+	gui.Face = Enum.NormalId.Back -- the +Z face, which the camera sees
 	gui.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
 	gui.PixelsPerStud = 40
 	gui.LightInfluence = 0
@@ -853,41 +1376,10 @@ local function addLabel(part: BasePart, text: string, textColor: Color3, strokeC
 	return gui
 end
 
--- A triangle seen from the camera, made of two wedges back to back.
--- peakX is the tip, (x0..x1) the base, y0 the base height, y1 the tip height.
-local function triangle(
-	parent: Instance,
-	name: string,
-	x0: number,
-	x1: number,
-	y0: number,
-	y1: number,
-	depth: number,
-	zCenter: number,
-	color: Color3,
-	material: Enum.Material?
-)
-	local halfW = (x1 - x0) / 2
-	local h = y1 - y0
-	local yMid = y0 + h / 2
-	local peakX = x0 + halfW
-	-- A WedgePart's tall face is its +Z side. Turning it -90/+90 degrees about Y points that
-	-- tall face at the peak, so the slope runs down toward the outside on both halves.
-	local left = newPart(parent, {
-		Name = name,
-		Size = Vector3.new(depth, h, halfW),
-		CFrame = CFrame.new(peakX - halfW / 2, yMid, zCenter) * CFrame.Angles(0, math.rad(90), 0),
-		Color = color,
-		Material = material or Enum.Material.SmoothPlastic,
-	}, "WedgePart")
-	local right = newPart(parent, {
-		Name = name,
-		Size = Vector3.new(depth, h, halfW),
-		CFrame = CFrame.new(peakX + halfW / 2, yMid, zCenter) * CFrame.Angles(0, math.rad(-90), 0),
-		Color = color,
-		Material = material or Enum.Material.SmoothPlastic,
-	}, "WedgePart")
-	return left, right
+local function addSphereMesh(part: BasePart)
+	local mesh = Instance.new("SpecialMesh")
+	mesh.MeshType = Enum.MeshType.Sphere
+	mesh.Parent = part
 end
 
 local function tag(inst: Instance, tagName: string, attributes: { [string]: any }?)
@@ -900,14 +1392,20 @@ local function tag(inst: Instance, tagName: string, attributes: { [string]: any 
 end
 
 --------------------------------------------------------------------------------
--- Course pieces
+-- Builder: one per level. Methods take LOCAL x (0 = level start).
 --------------------------------------------------------------------------------
 
 local Builder = {}
 Builder.__index = Builder
 
-function Builder.new(root: Folder)
+function Builder.new(root: Folder, index: number, def: any, counters: { coins: number })
 	local self = setmetatable({}, Builder)
+	self.index = index
+	self.def = def
+	self.t = def.palette
+	self.ox = Levels.origin(index)
+	self.counters = counters
+	self.rng = Random.new(20261217 + index * 101)
 	self.root = root
 	self.folders = {}
 	for _, name in { "Ground", "Blocks", "Coins", "Hazards", "Movers", "Enemies", "Checkpoints", "Scenery", "Home" } do
@@ -916,27 +1414,114 @@ function Builder.new(root: Folder)
 		f.Parent = root
 		self.folders[name] = f
 	end
-	self.coinCount = 0
 	self.checkpoints = {} :: { SpawnLocation }
 	return self
 end
 
+function Builder:P(x: number, y: number, z: number?): Vector3
+	return Vector3.new(x + self.ox, y, z or 0)
+end
+
+-- A box spanning local x0..x1 and y0..y1, centred on the lane (or on zCenter) with the given depth.
+function Builder:box(
+	folder: string,
+	name: string,
+	x0: number,
+	x1: number,
+	y0: number,
+	y1: number,
+	color: Color3,
+	material: Enum.Material?,
+	depth: number?,
+	zCenter: number?
+): BasePart
+	return newPart(self.folders[folder], {
+		Name = name,
+		Size = Vector3.new(x1 - x0, y1 - y0, depth or LANE_DEPTH),
+		Position = self:P((x0 + x1) / 2, (y0 + y1) / 2, zCenter or 0),
+		Color = color,
+		Material = material or Enum.Material.SmoothPlastic,
+	})
+end
+
+-- A decorative ellipsoid (no collision). pos is local.
+function Builder:ball(
+	folder: string,
+	name: string,
+	size: Vector3,
+	pos: Vector3,
+	color: Color3,
+	material: Enum.Material?
+): BasePart
+	local p = newPart(self.folders[folder], {
+		Name = name,
+		Size = size,
+		CFrame = CFrame.new(self:P(pos.X, pos.Y, pos.Z)),
+		Color = color,
+		Material = material or Enum.Material.SmoothPlastic,
+		CanCollide = false,
+		CanQuery = false,
+		CastShadow = folder ~= "Scenery",
+	})
+	addSphereMesh(p)
+	return p
+end
+
+-- A triangle seen from the camera, made of two wedges back to back (tip in the middle, at y1).
+function Builder:triangle(
+	folder: string,
+	name: string,
+	x0: number,
+	x1: number,
+	y0: number,
+	y1: number,
+	depth: number,
+	zCenter: number,
+	color: Color3,
+	material: Enum.Material?
+): (BasePart, BasePart)
+	local halfW = (x1 - x0) / 2
+	local h = y1 - y0
+	local yMid = y0 + h / 2
+	local peakX = x0 + halfW
+	-- A WedgePart's tall face is its +Z side. Turning it -90/+90 degrees about Y points that
+	-- tall face at the peak, so the slope runs down toward the outside on both halves.
+	local left = newPart(self.folders[folder], {
+		Name = name,
+		Size = Vector3.new(depth, h, halfW),
+		CFrame = CFrame.new(self:P(peakX - halfW / 2, yMid, zCenter)) * CFrame.Angles(0, math.rad(90), 0),
+		Color = color,
+		Material = material or Enum.Material.SmoothPlastic,
+	}, "WedgePart")
+	local right = newPart(self.folders[folder], {
+		Name = name,
+		Size = Vector3.new(depth, h, halfW),
+		CFrame = CFrame.new(self:P(peakX + halfW / 2, yMid, zCenter)) * CFrame.Angles(0, math.rad(-90), 0),
+		Color = color,
+		Material = material or Enum.Material.SmoothPlastic,
+	}, "WedgePart")
+	return left, right
+end
+
+--------------------------------------------------------------------------------
+-- Course pieces
+--------------------------------------------------------------------------------
+
 -- Walkable ground from x0 to x1, top surface at height `top` (normally 0).
 function Builder:ground(x0: number, x1: number, top: number?)
 	local t = top or 0
-	box(self.folders.Ground, "Grass", x0, x1, t - 1.5, t, C.Grass, Enum.Material.Grass)
-	box(self.folders.Ground, "Dirt", x0, x1, -40, t - 1.5, C.Dirt, Enum.Material.Ground)
+	self:box("Ground", "Top", x0, x1, t - 1.5, t, self.t.grass, self.t.grassMat)
+	self:box("Ground", "Body", x0, x1, -40, t - 1.5, self.t.dirt, self.t.dirtMat)
 end
 
 function Builder:brick(x: number, y: number)
-	local p = newPart(self.folders.Blocks, {
+	return newPart(self.folders.Blocks, {
 		Name = "Brick",
 		Size = Vector3.new(4, 4, 4),
-		Position = Vector3.new(x, y, 0),
-		Color = C.Brick,
-		Material = Enum.Material.Brick,
+		Position = self:P(x, y),
+		Color = self.t.brick,
+		Material = self.t.brickMat,
 	})
-	return p
 end
 
 -- A "!" block. Bonk it from below for a reward ("Coin" or "Speed").
@@ -944,9 +1529,8 @@ function Builder:mystery(x: number, y: number, reward: string)
 	local p = newPart(self.folders.Blocks, {
 		Name = "MysteryBlock",
 		Size = Vector3.new(4, 4, 4),
-		Position = Vector3.new(x, y, 0),
+		Position = self:P(x, y),
 		Color = C.Mystery,
-		Material = Enum.Material.SmoothPlastic,
 	})
 	addLabel(p, "!", C.White, Color3.fromRGB(160, 90, 0))
 	tag(p, "MysteryBlock", { Reward = reward })
@@ -954,12 +1538,13 @@ function Builder:mystery(x: number, y: number, reward: string)
 end
 
 function Builder:coin(x: number, y: number)
-	self.coinCount += 1
+	self.counters.coins += 1
+	local id = self.counters.coins
 	local p = newPart(self.folders.Coins, {
-		Name = "Coin" .. self.coinCount,
+		Name = "Coin" .. id,
 		Shape = Enum.PartType.Cylinder,
 		Size = Vector3.new(0.4, 2.2, 2.2),
-		CFrame = CFrame.new(x, y, 0) * CFrame.Angles(0, math.rad(90), 0),
+		CFrame = CFrame.new(self:P(x, y)) * CFrame.Angles(0, math.rad(90), 0),
 		Color = C.Coin,
 		Material = Enum.Material.Metal,
 		Reflectance = 0.15,
@@ -967,13 +1552,12 @@ function Builder:coin(x: number, y: number)
 		CanTouch = false,
 		CastShadow = false,
 	})
-	tag(p, "Coin", { CoinId = self.coinCount })
+	tag(p, "Coin", { CoinId = id })
 	return p
 end
 
 function Builder:coinRow(x0: number, x1: number, y: number, step: number?)
-	local s = step or 3
-	for x = x0, x1, s do
+	for x = x0, x1, step or 3 do
 		self:coin(x, y)
 	end
 end
@@ -986,19 +1570,19 @@ function Builder:coinArc(x0: number, x1: number, y: number, height: number, coun
 	end
 end
 
--- A chunky stone tower to hop over.
+-- A chunky column to hop over (stone pillar, tree stump, basalt column or ice pillar).
 function Builder:pillar(x: number, height: number, width: number?)
 	local w = width or 5
-	box(self.folders.Blocks, "Pillar", x - w / 2, x + w / 2, 0, height - 1, C.Stone, Enum.Material.Cobblestone, 7)
-	box(
-		self.folders.Blocks,
+	self:box("Blocks", "Pillar", x - w / 2, x + w / 2, 0, height - 1, self.t.stone, self.t.stoneMat, 7)
+	self:box(
+		"Blocks",
 		"PillarCap",
 		x - w / 2 - 0.5,
 		x + w / 2 + 0.5,
 		height - 1,
 		height,
-		C.StoneDark,
-		Enum.Material.Slate,
+		self.t.stoneDark,
+		self.t.stoneDarkMat,
 		8
 	)
 end
@@ -1007,34 +1591,40 @@ end
 function Builder:stairs(x0: number, steps: number, dir: number, stepW: number, stepH: number)
 	for i = 0, steps - 1 do
 		local h = dir == 1 and (i + 1) * stepH or (steps - i) * stepH
-		box(self.folders.Blocks, "Step", x0 + i * stepW, x0 + (i + 1) * stepW, 0, h, C.Brick, Enum.Material.Brick)
+		self:box("Blocks", "Step", x0 + i * stepW, x0 + (i + 1) * stepW, 0, h, self.t.brick, self.t.brickMat)
 	end
+end
+
+-- A solid wall too tall to jump (use a spring).
+function Builder:wall(x0: number, x1: number, height: number)
+	self:box("Blocks", "TallWall", x0, x1, 0, height, self.t.stone, self.t.stoneMat, 8)
+	self:box("Blocks", "TallWallCap", x0 - 0.5, x1 + 0.5, height, height + 1, self.t.stoneDark, self.t.stoneDarkMat, 9)
 end
 
 function Builder:spring(x: number, groundY: number?)
 	local y = groundY or 0
-	box(self.folders.Movers, "SpringBase", x - 2.2, x + 2.2, y, y + 0.6, C.Metal, Enum.Material.DiamondPlate, 4.4)
+	self:box("Movers", "SpringBase", x - 2.2, x + 2.2, y, y + 0.6, C.Metal, Enum.Material.DiamondPlate, 4.4)
 	newPart(self.folders.Movers, {
 		Name = "SpringCoil",
 		Shape = Enum.PartType.Cylinder,
 		Size = Vector3.new(1.2, 2, 2),
-		CFrame = CFrame.new(x, y + 1.2, 0) * CFrame.Angles(0, 0, math.rad(90)),
+		CFrame = CFrame.new(self:P(x, y + 1.2)) * CFrame.Angles(0, 0, math.rad(90)),
 		Color = Color3.fromRGB(200, 200, 210),
 		Material = Enum.Material.Metal,
 		CanCollide = false,
 	})
-	local pad = box(
-		self.folders.Movers,
+	local pad = self:box(
+		"Movers",
 		"SpringPad",
 		x - 2,
 		x + 2,
 		y + 1.8,
 		y + 2.4,
-		C.SpringPad,
+		self.t.springPad,
 		Enum.Material.SmoothPlastic,
 		4
 	)
-	tag(pad, "Spring", { Power = 0 }) -- 0 = use Config.SPRING_POWER
+	tag(pad, "Spring")
 	return pad
 end
 
@@ -1044,8 +1634,8 @@ function Builder:spikes(x0: number, x1: number, y: number?)
 	local count = math.max(1, math.floor((x1 - x0) / 2))
 	local w = (x1 - x0) / count
 	for i = 0, count - 1 do
-		local a, b = triangle(
-			self.folders.Hazards,
+		local a, b = self:triangle(
+			"Hazards",
 			"Spike",
 			x0 + i * w,
 			x0 + (i + 1) * w,
@@ -1053,16 +1643,16 @@ function Builder:spikes(x0: number, x1: number, y: number?)
 			base + 2.2,
 			4,
 			0,
-			C.Metal,
-			Enum.Material.Metal
+			self.t.spike,
+			self.t.spikeMat
 		)
 		a.CanCollide = false
 		b.CanCollide = false
 	end
-	local hitbox = box(self.folders.Hazards, "SpikeHitbox", x0 + 0.4, x1 - 0.4, base, base + 1.4, C.Metal, nil, 4)
+	local hitbox = self:box("Hazards", "SpikeHitbox", x0 + 0.4, x1 - 0.4, base, base + 1.4, C.Metal, nil, 4)
 	hitbox.Transparency = 1
 	hitbox.CanCollide = false
-	tag(hitbox, "Hazard", { DeathMessage = "Ouch! Spikes!" })
+	tag(hitbox, "Hazard", { DeathMessage = self.t.spikeMessage })
 end
 
 function Builder:movingPlatform(
@@ -1077,9 +1667,9 @@ function Builder:movingPlatform(
 	local p = newPart(self.folders.Movers, {
 		Name = "MovingPlatform",
 		Size = Vector3.new(width, 1.5, 8),
-		Position = Vector3.new(x, y - 0.75, 0),
-		Color = C.Platform,
-		Material = Enum.Material.SmoothPlastic,
+		Position = self:P(x, y - 0.75),
+		Color = self.t.platform,
+		Material = self.t.platformMat,
 	})
 	addLabel(p, axis == "X" and "<   >" or "^", Color3.fromRGB(255, 230, 90))
 	tag(p, "MovingPlatform", {
@@ -1097,89 +1687,161 @@ function Builder:fallingPlatform(x: number, y: number, width: number)
 	local p = newPart(self.folders.Movers, {
 		Name = "FallingPlatform",
 		Size = Vector3.new(width, 1.6, 8),
-		Position = Vector3.new(x, y - 0.8, 0),
-		Color = C.Crumbly,
-		Material = Enum.Material.Sandstone,
+		Position = self:P(x, y - 0.8),
+		Color = self.t.crumbly,
+		Material = self.t.crumblyMat,
+		Transparency = self.t.crumblyTransparency,
 	})
 	tag(p, "FallingPlatform")
 	return p
 end
 
--- A block with a spinning arm of fireballs around it.
+-- A block with a spinning arm of fireballs (or thorns, or ice) around it.
 function Builder:fireBar(x: number, y: number, balls: number, speed: number, startAngle: number)
 	local p = newPart(self.folders.Hazards, {
 		Name = "FireBarBlock",
 		Size = Vector3.new(4, 4, 4),
-		Position = Vector3.new(x, y, 0),
-		Color = C.StoneDark,
-		Material = Enum.Material.Basalt,
+		Position = self:P(x, y),
+		Color = self.t.barBlock,
+		Material = self.t.barBlockMat,
 	})
-	tag(p, "FireBar", { Balls = balls, Speed = speed, StartAngle = startAngle })
+	tag(p, "FireBar", {
+		Balls = balls,
+		Speed = speed,
+		StartAngle = startAngle,
+		Color1 = self.t.bar1,
+		Color2 = self.t.bar2,
+		DeathMessage = self.t.barMessage,
+	})
 	return p
 end
 
--- A grumpy crab that scuttles between minX and maxX. Stomp it from above!
+-- A grumpy critter that scuttles between minX and maxX. Stomp it from above!
 function Builder:crab(minX: number, maxX: number, groundY: number?, speed: number?)
 	local y = (groundY or 0) + 1.3
 	local model = Instance.new("Model")
-	model.Name = "Crab"
+	model.Name = self.t.enemyName
+	local color = self.t.enemy
+	local legColor = color:Lerp(Color3.new(0, 0, 0), 0.25)
 
-	local function piece(name: string, size: Vector3, offset: Vector3, color: Color3, ball: boolean?)
+	local function piece(name: string, size: Vector3, offset: Vector3, pieceColor: Color3, round: boolean?)
 		local p = newPart(model, {
 			Name = name,
 			Size = size,
-			Position = Vector3.new(minX, y, 0) + offset,
-			Color = color,
+			Position = self:P(minX, y) + offset,
+			Color = pieceColor,
 			CanCollide = false,
 			CanQuery = false,
 			CanTouch = false,
 		})
-		if ball then
-			local m = Instance.new("SpecialMesh")
-			m.MeshType = Enum.MeshType.Sphere
-			m.Parent = p
+		if round then
+			addSphereMesh(p)
 		end
 		return p
 	end
 
-	local body = piece("Body", Vector3.new(4.2, 2.4, 3), Vector3.zero, C.Crab, true)
-	piece("ClawL", Vector3.new(1.6, 1.3, 1.2), Vector3.new(-2.5, 0.5, 0.6), C.Crab, true)
-	piece("ClawR", Vector3.new(1.6, 1.3, 1.2), Vector3.new(2.5, 0.5, 0.6), C.Crab, true)
-	piece("StalkL", Vector3.new(0.25, 1, 0.25), Vector3.new(-0.8, 1.4, 0.6), C.Crab)
-	piece("StalkR", Vector3.new(0.25, 1, 0.25), Vector3.new(0.8, 1.4, 0.6), C.Crab)
+	local body = piece("Body", Vector3.new(4.2, 2.4, 3), Vector3.zero, color, true)
+	piece("ClawL", Vector3.new(1.6, 1.3, 1.2), Vector3.new(-2.5, 0.5, 0.6), color, true)
+	piece("ClawR", Vector3.new(1.6, 1.3, 1.2), Vector3.new(2.5, 0.5, 0.6), color, true)
+	piece("StalkL", Vector3.new(0.25, 1, 0.25), Vector3.new(-0.8, 1.4, 0.6), color)
+	piece("StalkR", Vector3.new(0.25, 1, 0.25), Vector3.new(0.8, 1.4, 0.6), color)
 	piece("EyeL", Vector3.new(0.9, 0.9, 0.9), Vector3.new(-0.8, 2.1, 0.6), C.White, true)
 	piece("EyeR", Vector3.new(0.9, 0.9, 0.9), Vector3.new(0.8, 2.1, 0.6), C.White, true)
 	piece("PupilL", Vector3.new(0.45, 0.45, 0.45), Vector3.new(-0.8, 2.1, 1.0), C.Black, true)
 	piece("PupilR", Vector3.new(0.45, 0.45, 0.45), Vector3.new(0.8, 2.1, 1.0), C.Black, true)
 	for i, lx in { -1.5, -0.6, 0.6, 1.5 } do
-		piece("Leg" .. i, Vector3.new(0.3, 1, 0.3), Vector3.new(lx, -1.1, 0.4), Color3.fromRGB(190, 60, 40))
+		piece("Leg" .. i, Vector3.new(0.3, 1, 0.3), Vector3.new(lx, -1.1, 0.4), legColor)
 	end
 
 	model.PrimaryPart = body
 	model.Parent = self.folders.Enemies
 	tag(model, "Crab", {
-		MinX = minX,
-		MaxX = maxX,
+		MinX = minX + self.ox,
+		MaxX = maxX + self.ox,
 		Speed = speed or 7,
 		BaseY = y,
 		HalfWidth = 2.1,
 		HalfHeight = 1.2,
+		DeathMessage = self.t.enemyMessage,
 	})
 	return model
+end
+
+-- A vent that erupts in a column of lava every few seconds (Volcano).
+-- period = seconds per cycle, active = seconds it erupts for, phase = offset in seconds.
+function Builder:geyser(x: number, period: number, active: number, phase: number, height: number?)
+	local vent =
+		self:box("Hazards", "GeyserVent", x - 2, x + 2, -0.2, 0.35, Color3.fromRGB(40, 34, 34), Enum.Material.Basalt, 4)
+	newPart(self.folders.Hazards, {
+		Name = "GeyserGlow",
+		Shape = Enum.PartType.Cylinder,
+		Size = Vector3.new(0.1, 2.6, 2.6),
+		CFrame = CFrame.new(self:P(x, 0.4)) * CFrame.Angles(0, 0, math.rad(90)),
+		Color = Color3.fromRGB(255, 110, 30),
+		Material = Enum.Material.Neon,
+		CanCollide = false,
+		CanQuery = false,
+	})
+	tag(vent, "Geyser", {
+		Period = period,
+		Active = active,
+		Phase = phase,
+		Height = height or 16,
+		DeathMessage = "A lava geyser got you!",
+	})
+	return vent
+end
+
+-- An icy ledge over the lane, with posts behind the lane (Snow). Hang icicles under it.
+function Builder:overhang(x0: number, x1: number, bottom: number)
+	self:box("Blocks", "Ledge", x0, x1, bottom, bottom + 2, self.t.stone, self.t.stoneMat, 9)
+	self:box(
+		"Blocks",
+		"LedgeSnow",
+		x0 - 0.3,
+		x1 + 0.3,
+		bottom + 2,
+		bottom + 2.8,
+		self.t.stoneDark,
+		self.t.stoneDarkMat,
+		9.4
+	)
+	for _, px in { x0 + 1, x1 - 1 } do
+		self:box("Scenery", "LedgePost", px - 1, px + 1, 0, bottom, self.t.brick, self.t.brickMat, 1.5, -5.6).CanCollide =
+			false
+	end
+end
+
+-- An icicle hanging from a ledge. It shakes and drops when you run underneath (Snow).
+function Builder:icicle(x: number, ledgeBottom: number)
+	local p = newPart(self.folders.Hazards, {
+		Name = "Icicle",
+		Size = Vector3.new(1.4, 4.4, 1.4),
+		Position = self:P(x, ledgeBottom - 2),
+		Color = Color3.fromRGB(190, 230, 255),
+		Material = Enum.Material.Ice,
+		Transparency = 0.1,
+		CanCollide = false,
+		CanQuery = false,
+		CanTouch = false,
+	})
+	addSphereMesh(p)
+	tag(p, "Icicle", { DeathMessage = "An icicle fell on you!" })
+	return p
 end
 
 function Builder:sign(x: number, text: string, y: number?, width: number?)
 	local w = width or 14
 	local top = y or 9
-	box(self.folders.Scenery, "SignPost", x - 0.4, x + 0.4, 0, top - 3, C.Wood, Enum.Material.Wood, 0.8, -4.2)
-	local board = box(
-		self.folders.Scenery,
+	self:box("Scenery", "SignPost", x - 0.4, x + 0.4, 0, top - 3, self.t.wood, Enum.Material.Wood, 0.8, -4.2)
+	local board = self:box(
+		"Scenery",
 		"SignBoard",
 		x - w / 2,
 		x + w / 2,
 		top - 4,
 		top,
-		C.Wood,
+		self.t.wood,
 		Enum.Material.WoodPlanks,
 		0.6,
 		-3.8
@@ -1188,14 +1850,14 @@ function Builder:sign(x: number, text: string, y: number?, width: number?)
 	addLabel(board, text, C.White, Color3.fromRGB(60, 30, 10))
 end
 
--- A checkpoint flag. Reaching it moves your respawn point here.
+-- A checkpoint flag. Reaching it moves your respawn point here. The first one is the level start.
 function Builder:checkpoint(x: number)
 	local index = #self.checkpoints + 1
 	local spawn = Instance.new("SpawnLocation")
 	spawn.Name = "Checkpoint" .. index
 	spawn.Anchored = true
 	spawn.Size = Vector3.new(6, 0.4, 6)
-	spawn.Position = Vector3.new(x, 0, 0)
+	spawn.Position = self:P(x, 0)
 	spawn.Neutral = true
 	spawn.Duration = 0
 	spawn.Color = index == 1 and Color3.fromRGB(80, 200, 255) or Color3.fromRGB(200, 200, 200)
@@ -1214,48 +1876,375 @@ function Builder:checkpoint(x: number)
 			Name = "FlagPole",
 			Shape = Enum.PartType.Cylinder,
 			Size = Vector3.new(16, 0.6, 0.6),
-			CFrame = CFrame.new(x, 8, -3.5) * CFrame.Angles(0, 0, math.rad(90)),
+			CFrame = CFrame.new(self:P(x, 8, -3.5)) * CFrame.Angles(0, 0, math.rad(90)),
 			Color = C.White,
 			Material = Enum.Material.Metal,
 		})
 		local flag = newPart(self.folders.Checkpoints, {
 			Name = "Flag" .. index,
 			Size = Vector3.new(5, 3.2, 0.2),
-			Position = Vector3.new(x + 2.8, 14, -3.5),
+			Position = self:P(x + 2.8, 14, -3.5),
 			Color = Color3.fromRGB(220, 60, 60),
 			Material = Enum.Material.Fabric,
 			CanCollide = false,
 		})
 		addLabel(flag, "CP", C.White)
-		spawn:SetAttribute("Flag", flag.Name)
 
-		local trigger = box(self.folders.Checkpoints, "CheckpointTrigger", x - 2, x + 2, -10, 60, C.White, nil, 12)
+		local trigger = self:box("Checkpoints", "CheckpointTrigger", x - 2, x + 2, -10, 60, C.White, nil, 12)
 		trigger.Transparency = 1
 		trigger.CanCollide = false
-		tag(trigger, "CheckpointTrigger", { Index = index })
+		tag(trigger, "CheckpointTrigger", { Index = index, Level = self.index })
 	end
 	return spawn
 end
 
 --------------------------------------------------------------------------------
--- Scenery
+-- Goal shelters. Each makes a part named "Door" (opened by the client when you win).
 --------------------------------------------------------------------------------
 
-function Builder:building(
-	x: number,
-	z: number,
-	w: number,
-	h: number,
-	d: number,
-	color: Color3,
-	rng: Random,
-	tilt: number?
-)
-	local cf = CFrame.new(x, h / 2 - 1, z) * CFrame.Angles(0, 0, math.rad(tilt or 0))
+function Builder:_goalCommon(x: number): BasePart
+	local mat =
+		self:box("Home", "WelcomeMat", x - 3, x + 3, 0, 0.12, Color3.fromRGB(60, 160, 80), Enum.Material.Fabric, 6)
+	mat.CanCollide = false
+	local sparkle = Instance.new("Sparkles")
+	sparkle.SparkleColor = C.Window
+	sparkle.Parent = mat
+	local goal = self:box("Home", "GoalTrigger", x - 5, x + 5, -5, 40, C.White, nil, 12)
+	goal.Transparency = 1
+	goal.CanCollide = false
+	tag(goal, "Goal", { Level = self.index })
+	return goal
+end
+
+function Builder:_door(x: number, z: number, height: number, color: Color3, material: Enum.Material)
+	local door = self:box("Home", "Door", x - 2.5, x + 2.5, 0, height, color, material, 0.4, z)
+	door.CanCollide = false
+	newPart(self.folders.Home, {
+		Name = "DoorKnob",
+		Shape = Enum.PartType.Ball,
+		Size = Vector3.new(0.6, 0.6, 0.6),
+		Position = self:P(x + 1.6, height / 2, z + 0.3),
+		Color = C.Mystery,
+		Material = Enum.Material.Metal,
+		CanCollide = false,
+	})
+	return door
+end
+
+function Builder:_window(x: number, y: number, z: number, w: number, h: number)
+	local frame = self:box(
+		"Home",
+		"WindowFrame",
+		x - w / 2 - 0.5,
+		x + w / 2 + 0.5,
+		y - h / 2 - 0.5,
+		y + h / 2 + 0.5,
+		C.White,
+		nil,
+		0.3,
+		z
+	)
+	frame.CanCollide = false
+	local glass = self:box(
+		"Home",
+		"Window",
+		x - w / 2,
+		x + w / 2,
+		y - h / 2,
+		y + h / 2,
+		C.Window,
+		Enum.Material.Neon,
+		0.3,
+		z + 0.1
+	)
+	glass.CanCollide = false
+end
+
+function Builder:_goalSign(x: number, y: number, z: number, width: number)
+	local sign = self:box(
+		"Home",
+		"GoalSign",
+		x - width / 2,
+		x + width / 2,
+		y,
+		y + 3,
+		self.t.wood,
+		Enum.Material.WoodPlanks,
+		0.3,
+		z
+	)
+	sign.CanCollide = false
+	addLabel(sign, self.def.goalSign, C.White, Color3.fromRGB(80, 40, 10))
+end
+
+local function noCollide(...: BasePart)
+	for _, p in { ... } do
+		p.CanCollide = false
+	end
+end
+
+-- City: your house, with a picket fence and a mailbox.
+function Builder:goalHouse(x: number)
+	local z0, z1 = -26, -6
+	local zc, depth = (z0 + z1) / 2, z1 - z0
+	self:box("Home", "HouseWalls", x - 15, x + 15, 0, 18, C.HouseWall, Enum.Material.SmoothPlastic, depth, zc)
+	self:triangle("Home", "Roof", x - 17, x + 17, 18, 30, depth + 2, zc, C.Roof, Enum.Material.Slate)
+	self:box("Home", "Chimney", x + 7, x + 10, 22, 33, C.Brick, Enum.Material.Brick, 3, zc - 3)
+	self:_door(x, z1 + 0.2, 8.5, C.Door, Enum.Material.Wood)
+	self:_window(x - 9, 11, z1 + 0.15, 4.2, 4.2)
+	self:_window(x + 9, 11, z1 + 0.15, 4.2, 4.2)
+	self:_goalSign(x, 10, z1 + 0.2, 10)
+	for fx = x - 30, x - 18, 2 do
+		noCollide(self:box("Home", "Picket", fx - 0.4, fx + 0.4, 0, 3, C.White, Enum.Material.Wood, 0.4, -5.5))
+	end
+	noCollide(
+		self:box("Home", "FenceRail", x - 30.4, x - 17.6, 1.6, 2.2, C.White, Enum.Material.Wood, 0.3, -5.7),
+		self:box("Home", "MailboxPost", x - 23.3, x - 22.7, 0, 3.5, C.Wood, Enum.Material.Wood, 0.6, -4.5),
+		self:box("Home", "Mailbox", x - 24, x - 22, 3.5, 5, Color3.fromRGB(40, 90, 200), Enum.Material.Metal, 1.4, -4.5)
+	)
+	return self:_goalCommon(x)
+end
+
+-- Jungle: a treehouse in a giant tree, with a door in the trunk and a rope ladder.
+function Builder:goalTreehouse(x: number)
+	local trunk = newPart(self.folders.Home, {
+		Name = "Trunk",
+		Shape = Enum.PartType.Cylinder,
+		Size = Vector3.new(28, 13, 13),
+		CFrame = CFrame.new(self:P(x, 13, -16.5)) * CFrame.Angles(0, 0, math.rad(90)),
+		Color = Color3.fromRGB(110, 74, 44),
+		Material = Enum.Material.Wood,
+		CanCollide = false,
+	})
+	trunk.CastShadow = true
+	self:_door(x, -9.8, 8.5, Color3.fromRGB(70, 44, 24), Enum.Material.WoodPlanks)
+	noCollide(
+		self:box(
+			"Home",
+			"Deck",
+			x - 15,
+			x + 15,
+			26,
+			27.5,
+			Color3.fromRGB(150, 104, 62),
+			Enum.Material.WoodPlanks,
+			20,
+			-16
+		),
+		self:box("Home", "Hut", x - 9, x + 9, 27.5, 38, Color3.fromRGB(176, 124, 72), Enum.Material.WoodPlanks, 12, -16)
+	)
+	noCollide(
+		self:triangle(
+			"Home",
+			"Thatch",
+			x - 11,
+			x + 11,
+			38,
+			46,
+			14,
+			-16,
+			Color3.fromRGB(206, 176, 92),
+			Enum.Material.Grass
+		)
+	)
+	self:_window(x - 4.5, 33, -9.85, 3, 3)
+	self:_window(x + 4.5, 33, -9.85, 3, 3)
+	self:_goalSign(x, 28.5, -9.7, 12)
+	-- Rope ladder
+	for _, rx in { x + 6, x + 8.4 } do
+		noCollide(
+			self:box(
+				"Home",
+				"Rope",
+				rx - 0.15,
+				rx + 0.15,
+				0,
+				27,
+				Color3.fromRGB(200, 170, 110),
+				Enum.Material.Fabric,
+				0.3,
+				-9
+			)
+		)
+	end
+	for ry = 2, 25, 3 do
+		noCollide(
+			self:box(
+				"Home",
+				"Rung",
+				x + 6,
+				x + 8.4,
+				ry - 0.2,
+				ry + 0.2,
+				Color3.fromRGB(150, 104, 62),
+				Enum.Material.Wood,
+				0.4,
+				-9
+			)
+		)
+	end
+	-- Leafy canopy
+	for _, c in { { -14, 47, 30 }, { 10, 50, 34 }, { -2, 54, 28 }, { 20, 44, 20 }, { -24, 42, 18 } } do
+		self:ball(
+			"Home",
+			"Canopy",
+			Vector3.new(c[3], c[3] * 0.5, 22),
+			Vector3.new(x + c[1], c[2], -22),
+			C.Leaves,
+			Enum.Material.Grass
+		)
+	end
+	return self:_goalCommon(x)
+end
+
+-- Volcano: a heavy-duty bunker dome with a blast door and warning lights.
+function Builder:goalBunker(x: number)
+	local dome = self:ball(
+		"Home",
+		"Dome",
+		Vector3.new(36, 28, 30),
+		Vector3.new(x, 0, -19),
+		Color3.fromRGB(120, 120, 128),
+		Enum.Material.Concrete
+	)
+	dome.CastShadow = true
+	noCollide(
+		self:box("Home", "DoorFrame", x - 4, x + 4, 0, 10, Color3.fromRGB(230, 190, 40), Enum.Material.Metal, 0.4, -4.6)
+	)
+	self:_door(x, -4.2, 8.5, Color3.fromRGB(70, 74, 80), Enum.Material.DiamondPlate)
+	self:_goalSign(x, 10.5, -4.4, 10)
+	for _, lx in { x - 6, x + 6 } do
+		self:ball(
+			"Home",
+			"WarningLight",
+			Vector3.new(1.2, 1.2, 1.2),
+			Vector3.new(lx, 9, -4.6),
+			Color3.fromRGB(255, 40, 40),
+			Enum.Material.Neon
+		)
+	end
+	noCollide(self:box("Home", "Antenna", x + 8, x + 8.4, 12, 22, C.Metal, Enum.Material.Metal, 0.4, -14))
+	self:ball(
+		"Home",
+		"AntennaTip",
+		Vector3.new(1, 1, 1),
+		Vector3.new(x + 8.2, 22.5, -14),
+		Color3.fromRGB(255, 60, 60),
+		Enum.Material.Neon
+	)
+	return self:_goalCommon(x)
+end
+
+-- Snow: a log cabin with a snowy roof, a smoking chimney and a snowman.
+function Builder:goalCabin(x: number)
+	local z0, z1 = -26, -6
+	local zc, depth = (z0 + z1) / 2, z1 - z0
+	local logColor = Color3.fromRGB(120, 80, 50)
+	self:box("Home", "CabinWalls", x - 15, x + 15, 0, 16, logColor, Enum.Material.WoodPlanks, depth, zc)
+	for ly = 1, 15, 2 do
+		newPart(self.folders.Home, {
+			Name = "Log",
+			Shape = Enum.PartType.Cylinder,
+			Size = Vector3.new(31, 1.9, 1.9),
+			Position = self:P(x, ly, z1 + 0.2),
+			Color = (ly % 4 == 1) and logColor:Lerp(Color3.new(0, 0, 0), 0.1) or logColor,
+			Material = Enum.Material.Wood,
+			CanCollide = false,
+		})
+	end
+	self:triangle(
+		"Home",
+		"Roof",
+		x - 17,
+		x + 17,
+		16,
+		28,
+		depth + 2,
+		zc,
+		Color3.fromRGB(240, 246, 255),
+		Enum.Material.Snow
+	)
+	local chimney = self:box(
+		"Home",
+		"Chimney",
+		x + 7,
+		x + 10,
+		20,
+		31,
+		Color3.fromRGB(130, 130, 140),
+		Enum.Material.Cobblestone,
+		3,
+		zc - 3
+	)
+	local smoke = Instance.new("Smoke")
+	smoke.Color = Color3.fromRGB(220, 220, 230)
+	smoke.Opacity = 0.15
+	smoke.RiseVelocity = 4
+	smoke.Size = 3
+	smoke.Parent = chimney
+	self:_door(x, z1 + 1.3, 8.5, Color3.fromRGB(90, 56, 30), Enum.Material.WoodPlanks)
+	self:_window(x - 9, 10, z1 + 1.25, 4.2, 4.2)
+	self:_window(x + 9, 10, z1 + 1.25, 4.2, 4.2)
+	self:_goalSign(x, 12.5, z1 + 1.3, 10)
+	-- Snowman
+	local sx = x - 24
+	self:ball("Home", "Snowman", Vector3.new(4.4, 4.4, 4.4), Vector3.new(sx, 2.2, -5), C.White, Enum.Material.Snow)
+	self:ball("Home", "Snowman", Vector3.new(3.2, 3.2, 3.2), Vector3.new(sx, 5.6, -5), C.White, Enum.Material.Snow)
+	self:ball("Home", "Snowman", Vector3.new(2.3, 2.3, 2.3), Vector3.new(sx, 8.1, -5), C.White, Enum.Material.Snow)
+	self:ball("Home", "Nose", Vector3.new(0.4, 0.4, 1.4), Vector3.new(sx, 8.1, -3.6), Color3.fromRGB(255, 140, 30))
+	for _, ex in { -0.45, 0.45 } do
+		self:ball("Home", "Coal", Vector3.new(0.3, 0.3, 0.3), Vector3.new(sx + ex, 8.6, -3.95), C.Black)
+	end
+	return self:_goalCommon(x)
+end
+
+--------------------------------------------------------------------------------
+-- Backdrops
+--------------------------------------------------------------------------------
+
+function Builder:cloud(x: number, y: number, z: number, color: Color3?)
+	for i = 1, 4 do
+		local s = self.rng:NextNumber(6, 11)
+		self:ball(
+			"Scenery",
+			"Cloud",
+			Vector3.new(s * 1.6, s, s),
+			Vector3.new(x + (i - 2.5) * 6, y + self.rng:NextNumber(-2, 2), z),
+			color or C.Cloud
+		)
+	end
+end
+
+function Builder:roundTree(x: number, z: number, scale: number)
+	noCollide(
+		self:box(
+			"Scenery",
+			"Trunk",
+			x - 0.7 * scale,
+			x + 0.7 * scale,
+			-1,
+			-1 + 6 * scale,
+			C.Wood,
+			Enum.Material.Wood,
+			1.4 * scale,
+			z
+		)
+	)
+	self:ball(
+		"Scenery",
+		"Leaves",
+		Vector3.new(7, 6, 7) * scale,
+		Vector3.new(x, -1 + 8 * scale, z),
+		C.Leaves,
+		Enum.Material.Grass
+	)
+end
+
+function Builder:building(x: number, z: number, w: number, h: number, d: number, color: Color3, tilt: number?)
 	local b = newPart(self.folders.Scenery, {
 		Name = "Building",
 		Size = Vector3.new(w, h, d),
-		CFrame = cf,
+		CFrame = CFrame.new(self:P(x, h / 2 - 1, z)) * CFrame.Angles(0, 0, math.rad(tilt or 0)),
 		Color = color,
 		Material = Enum.Material.Concrete,
 		CanCollide = false,
@@ -1276,159 +2265,389 @@ function Builder:building(
 			win.BorderSizePixel = 0
 			win.Size = UDim2.fromScale(0.55 / cols, 0.55 / rows)
 			win.Position = UDim2.fromScale((c + 0.225) / cols, (r + 0.225) / rows * ((h - 4) / h) + 2 / h)
-			local lit = rng:NextNumber() < 0.35
-			win.BackgroundColor3 = lit and C.Window or Color3.fromRGB(70, 90, 120)
+			win.BackgroundColor3 = self.rng:NextNumber() < 0.35 and C.Window or Color3.fromRGB(70, 90, 120)
 			win.Parent = gui
 		end
 	end
 	return b
 end
 
-function Builder:tree(x: number, z: number, scale: number)
-	newPart(self.folders.Scenery, {
-		Name = "Trunk",
-		Size = Vector3.new(1.4, 6, 1.4) * scale,
-		Position = Vector3.new(x, -1 + 3 * scale, z),
-		Color = C.Wood,
-		Material = Enum.Material.Wood,
-		CanCollide = false,
-		CanQuery = false,
-	})
-	ellipsoid(
-		self.folders.Scenery,
-		"Leaves",
-		Vector3.new(7, 6, 7) * scale,
-		CFrame.new(x, -1 + 8 * scale, z),
-		C.Leaves,
-		Enum.Material.Grass
-	)
-end
-
-function Builder:cloud(x: number, y: number, z: number, rng: Random)
-	for i = 1, 4 do
-		local s = rng:NextNumber(6, 11)
-		ellipsoid(
-			self.folders.Scenery,
-			"Cloud",
-			Vector3.new(s * 1.6, s, s),
-			CFrame.new(x + (i - 2.5) * 6, y + rng:NextNumber(-2, 2), z),
-			C.Cloud
+function Builder:backdropCity()
+	local palette = {
+		Color3.fromRGB(150, 160, 180),
+		Color3.fromRGB(120, 130, 155),
+		Color3.fromRGB(175, 165, 150),
+		Color3.fromRGB(110, 115, 130),
+		Color3.fromRGB(160, 140, 130),
+	}
+	local rng = self.rng
+	local x = LEVEL_MIN_X + 10
+	while x < LEVEL_MAX_X - 120 do
+		local w = rng:NextInteger(14, 26)
+		local h = rng:NextInteger(26, 80)
+		local wrecked = x < -10 -- the kaiju has already wrecked a few blocks near the start
+		local z = -66 - rng:NextInteger(0, 30)
+		if math.abs(x - GOAL_X) > 60 then
+			local tilt = wrecked and rng:NextNumber(-12, 12) or 0
+			self:building(x + w / 2, z, w, wrecked and h * 0.55 or h, 16, palette[rng:NextInteger(1, #palette)], tilt)
+		end
+		x += w + rng:NextInteger(3, 10)
+	end
+	for _ = 1, 14 do
+		local s = rng:NextNumber(2, 6)
+		newPart(self.folders.Scenery, {
+			Name = "Rubble",
+			Size = Vector3.new(s, s * 0.7, s),
+			CFrame = CFrame.new(self:P(rng:NextNumber(-180, -20), -1 + s * 0.3, rng:NextNumber(-60, -44)))
+				* CFrame.Angles(rng:NextNumber(0, 1), rng:NextNumber(0, 3), rng:NextNumber(0, 1)),
+			Color = Color3.fromRGB(130, 130, 140),
+			Material = Enum.Material.Concrete,
+			CanCollide = false,
+			CanQuery = false,
+		})
+	end
+	for tx = -100, 980, 34 do
+		self:roundTree(tx + rng:NextNumber(-6, 6), -46 - rng:NextNumber(0, 4), rng:NextNumber(0.9, 1.4))
+	end
+	for cx = -150, 1050, 85 do
+		self:cloud(cx + rng:NextNumber(-20, 20), rng:NextNumber(62, 80), -110)
+	end
+	for lx = LEVEL_MIN_X + 6, LEVEL_MAX_X - 6, 14 do
+		noCollide(
+			self:box("Scenery", "RoadLine", lx - 3, lx + 3, -1, -0.92, C.Line, Enum.Material.SmoothPlastic, 0.6, -36)
 		)
 	end
 end
 
-function Builder:house(x: number)
-	local f = self.folders.Home
-	local z0, z1 = -26, -6
-	local zc = (z0 + z1) / 2
-	local depth = z1 - z0
-
-	box(f, "HouseWalls", x - 15, x + 15, 0, 18, C.HouseWall, Enum.Material.SmoothPlastic, depth, zc)
-	triangle(f, "Roof", x - 17, x + 17, 18, 30, depth + 2, zc, C.Roof, Enum.Material.Slate)
-	box(f, "Chimney", x + 7, x + 10, 22, 33, C.Brick, Enum.Material.Brick, 3, zc - 3)
-
-	local door = box(f, "Door", x - 2.5, x + 2.5, 0, 8.5, C.Door, Enum.Material.Wood, 0.4, z1 + 0.2)
-	door.CanCollide = false
-	newPart(f, {
-		Name = "DoorKnob",
-		Shape = Enum.PartType.Ball,
-		Size = Vector3.new(0.6, 0.6, 0.6),
-		Position = Vector3.new(x + 1.6, 4.2, z1 + 0.5),
-		Color = C.Mystery,
-		Material = Enum.Material.Metal,
-		CanCollide = false,
-	})
-	for _, wx in { x - 9, x + 9 } do
-		box(f, "WindowFrame", wx - 2.6, wx + 2.6, 8.4, 13.6, C.White, Enum.Material.SmoothPlastic, 0.3, z1 + 0.15)
-		local win = box(f, "Window", wx - 2.1, wx + 2.1, 8.9, 13.1, C.Window, Enum.Material.Neon, 0.3, z1 + 0.25)
-		win.CanCollide = false
+function Builder:backdropJungle()
+	local rng = self.rng
+	local leafColors = { Color3.fromRGB(46, 120, 46), Color3.fromRGB(70, 150, 50), Color3.fromRGB(34, 100, 60) }
+	-- Giant jungle trees with hanging vines
+	for tx = -160, 1060, 38 do
+		local x = tx + rng:NextNumber(-10, 10)
+		local z = -64 - rng:NextNumber(0, 26)
+		local h = rng:NextNumber(40, 75)
+		local w = rng:NextNumber(4, 7)
+		noCollide(
+			self:box(
+				"Scenery",
+				"JungleTrunk",
+				x - w / 2,
+				x + w / 2,
+				-1,
+				h,
+				Color3.fromRGB(96, 70, 46),
+				Enum.Material.Wood,
+				w,
+				z
+			)
+		)
+		for k = 1, 3 do
+			local s = rng:NextNumber(16, 26)
+			local pos = Vector3.new(x + rng:NextNumber(-8, 8), h + rng:NextNumber(-4, 6), z)
+			self:ball("Scenery", "Canopy", Vector3.new(s * 1.4, s * 0.6, s), pos, leafColors[k], Enum.Material.Grass)
+		end
+		local vineTop = h - 2
+		local vineBottom = vineTop - rng:NextNumber(12, 24)
+		noCollide(
+			self:box(
+				"Scenery",
+				"Vine",
+				x + 3,
+				x + 3.3,
+				vineBottom,
+				vineTop,
+				Color3.fromRGB(60, 130, 50),
+				Enum.Material.Grass,
+				0.3,
+				z + 4
+			)
+		)
 	end
-	local homeSign = box(f, "HomeSign", x - 5, x + 5, 10, 13, C.Wood, Enum.Material.WoodPlanks, 0.3, z1 + 0.2)
-	addLabel(homeSign, "HOME", C.White, Color3.fromRGB(80, 40, 10))
-
-	-- Welcome mat in the lane, and the invisible finish trigger
-	local mat = box(f, "WelcomeMat", x - 3, x + 3, 0, 0.12, Color3.fromRGB(60, 160, 80), Enum.Material.Fabric, 6)
-	mat.CanCollide = false
-	local goal = box(f, "GoalTrigger", x - 5, x + 5, -5, 40, C.White, nil, 12)
-	goal.Transparency = 1
-	goal.CanCollide = false
-	tag(goal, "Goal")
-
-	-- Picket fence behind the lane
-	for fx = x - 30, x - 18, 2 do
-		box(f, "Picket", fx - 0.4, fx + 0.4, 0, 3, C.White, Enum.Material.Wood, 0.4, -5.5).CanCollide = false
+	-- Bushes along the path
+	for bx = -120, 1000, 18 do
+		local s = rng:NextNumber(4, 8)
+		local pos = Vector3.new(bx + rng:NextNumber(-5, 5), -0.5, -44 - rng:NextNumber(0, 6))
+		self:ball(
+			"Scenery",
+			"Bush",
+			Vector3.new(s * 1.5, s, s),
+			pos,
+			leafColors[rng:NextInteger(1, 3)],
+			Enum.Material.Grass
+		)
 	end
-	box(f, "FenceRail", x - 30.4, x - 17.6, 1.6, 2.2, C.White, Enum.Material.Wood, 0.3, -5.7).CanCollide = false
+	-- Rolling hills far away
+	for hx = -200, 1100, 140 do
+		self:ball(
+			"Scenery",
+			"Hill",
+			Vector3.new(220, 90, 60),
+			Vector3.new(hx, -10, -170),
+			Color3.fromRGB(60, 120, 60),
+			Enum.Material.Grass
+		)
+	end
+	-- Waterfalls down rocky cliffs
+	for _, wx in { 180, 620 } do
+		noCollide(
+			self:box(
+				"Scenery",
+				"Cliff",
+				wx - 20,
+				wx + 20,
+				-1,
+				70,
+				Color3.fromRGB(90, 100, 90),
+				Enum.Material.Rock,
+				20,
+				-112
+			),
+			self:box(
+				"Scenery",
+				"Waterfall",
+				wx - 5,
+				wx + 5,
+				-1,
+				68,
+				Color3.fromRGB(150, 210, 240),
+				Enum.Material.Glass,
+				1,
+				-101.5
+			)
+		)
+	end
+	for cx = -150, 1050, 120 do
+		self:cloud(cx + rng:NextNumber(-30, 30), rng:NextNumber(85, 100), -120)
+	end
+end
 
-	-- Mailbox
-	box(f, "MailboxPost", x - 23.3, x - 22.7, 0, 3.5, C.Wood, Enum.Material.Wood, 0.6, -4.5).CanCollide = false
-	box(f, "Mailbox", x - 24, x - 22, 3.5, 5, Color3.fromRGB(40, 90, 200), Enum.Material.Metal, 1.4, -4.5).CanCollide =
-		false
+function Builder:backdropVolcano()
+	local rng = self.rng
+	-- The big volcano, glowing at the top and puffing smoke
+	self:triangle("Scenery", "Volcano", 200, 700, -1, 150, 80, -260, Color3.fromRGB(70, 50, 46), Enum.Material.Rock)
+	local crater =
+		self:box("Scenery", "Crater", 430, 470, 140, 146, Color3.fromRGB(255, 100, 20), Enum.Material.Neon, 30, -240)
+	crater.CanCollide = false
+	local smoke = Instance.new("Smoke")
+	smoke.Color = Color3.fromRGB(60, 50, 50)
+	smoke.Opacity = 0.35
+	smoke.RiseVelocity = 12
+	smoke.Size = 40
+	smoke.Parent = crater
+	local fire = Instance.new("Fire")
+	fire.Size = 30
+	fire.Heat = 25
+	fire.Parent = crater
+	-- Lava streams down its side
+	for _, lx in { 400, 480 } do
+		newPart(self.folders.Scenery, {
+			Name = "LavaStream",
+			Size = Vector3.new(5, 120, 1),
+			CFrame = CFrame.new(self:P(lx, 75, -219)) * CFrame.Angles(0, 0, math.rad(lx < 450 and 28 or -28)),
+			Color = Color3.fromRGB(255, 110, 30),
+			Material = Enum.Material.Neon,
+			CanCollide = false,
+			CanQuery = false,
+			CastShadow = false,
+		})
+	end
+	-- Rock spires
+	for sx = -160, 1060, 26 do
+		local x = sx + rng:NextNumber(-8, 8)
+		local h = rng:NextNumber(20, 60)
+		local w = rng:NextNumber(6, 14)
+		local z = -60 - rng:NextNumber(0, 40)
+		newPart(self.folders.Scenery, {
+			Name = "Spire",
+			Size = Vector3.new(w, h, w),
+			CFrame = CFrame.new(self:P(x, h / 2 - 2, z))
+				* CFrame.Angles(0, rng:NextNumber(0, 1), math.rad(rng:NextNumber(-8, 8))),
+			Color = Color3.fromRGB(60, 50, 50):Lerp(Color3.fromRGB(100, 70, 60), rng:NextNumber()),
+			Material = Enum.Material.Basalt,
+			CanCollide = false,
+			CanQuery = false,
+			CastShadow = false,
+		})
+	end
+	-- Dead trees
+	for tx = -100, 980, 45 do
+		local x = tx + rng:NextNumber(-8, 8)
+		local z = -46 - rng:NextNumber(0, 4)
+		noCollide(
+			self:box(
+				"Scenery",
+				"DeadTree",
+				x - 0.5,
+				x + 0.5,
+				-1,
+				10,
+				Color3.fromRGB(40, 32, 30),
+				Enum.Material.Wood,
+				1,
+				z
+			)
+		)
+		newPart(self.folders.Scenery, {
+			Name = "DeadBranch",
+			Size = Vector3.new(0.6, 5, 0.6),
+			CFrame = CFrame.new(self:P(x + 1.5, 8, z)) * CFrame.Angles(0, 0, math.rad(-40)),
+			Color = Color3.fromRGB(40, 32, 30),
+			Material = Enum.Material.Wood,
+			CanCollide = false,
+			CanQuery = false,
+		})
+	end
+	-- Ash clouds
+	for cx = -150, 1050, 90 do
+		self:cloud(cx + rng:NextNumber(-20, 20), rng:NextNumber(70, 90), -120, Color3.fromRGB(80, 70, 70))
+	end
+end
 
-	-- Sparkles so the finish is easy to spot
-	local sparkle = Instance.new("Sparkles")
-	sparkle.SparkleColor = C.Window
-	sparkle.Parent = mat
-	return door
+function Builder:pineTree(x: number, z: number, scale: number)
+	noCollide(
+		self:box(
+			"Scenery",
+			"PineTrunk",
+			x - 0.6 * scale,
+			x + 0.6 * scale,
+			-1,
+			3 * scale,
+			C.Wood,
+			Enum.Material.Wood,
+			1.2 * scale,
+			z
+		)
+	)
+	for k = 0, 2 do
+		local s = (8 - k * 2.2) * scale
+		local y = -1 + (4 + k * 3.6) * scale
+		self:ball(
+			"Scenery",
+			"PineLeaves",
+			Vector3.new(s, 4.5 * scale, s),
+			Vector3.new(x, y, z),
+			Color3.fromRGB(30, 90, 60),
+			Enum.Material.Grass
+		)
+		self:ball(
+			"Scenery",
+			"PineSnow",
+			Vector3.new(s * 0.7, 1.4 * scale, s * 0.7),
+			Vector3.new(x, y + 1.8 * scale, z),
+			C.White,
+			Enum.Material.Snow
+		)
+	end
+end
+
+function Builder:backdropSnow()
+	local rng = self.rng
+	-- Mountain range with snowy caps
+	for mx = -220, 1120, 110 do
+		local x = mx + rng:NextNumber(-20, 20)
+		local h = rng:NextNumber(90, 170)
+		local w = h * rng:NextNumber(1.3, 1.8)
+		local z = -190 - rng:NextNumber(0, 50)
+		self:triangle(
+			"Scenery",
+			"Mountain",
+			x - w / 2,
+			x + w / 2,
+			-1,
+			h,
+			60,
+			z,
+			Color3.fromRGB(120, 130, 150),
+			Enum.Material.Rock
+		)
+		self:triangle(
+			"Scenery",
+			"MountainSnow",
+			x - w * 0.18,
+			x + w * 0.18,
+			h * 0.64,
+			h + 0.5,
+			62,
+			z,
+			C.White,
+			Enum.Material.Snow
+		)
+	end
+	-- Pine forest
+	for tx = -140, 1040, 16 do
+		self:pineTree(tx + rng:NextNumber(-5, 5), -48 - rng:NextNumber(0, 30), rng:NextNumber(1.2, 2.2))
+	end
+	-- Snow drifts
+	for dx = -150, 1050, 40 do
+		local s = rng:NextNumber(6, 14)
+		self:ball(
+			"Scenery",
+			"Drift",
+			Vector3.new(s * 2, s * 0.6, s),
+			Vector3.new(dx, -1, -44),
+			C.White,
+			Enum.Material.Snow
+		)
+	end
+	for cx = -150, 1050, 80 do
+		self:cloud(cx + rng:NextNumber(-20, 20), rng:NextNumber(70, 90), -130)
+	end
 end
 
 --------------------------------------------------------------------------------
--- The course
+-- The parts every level shares: hazard pit, kaiju walkway, start, finish and backdrop.
 --------------------------------------------------------------------------------
 
-function LevelBuilder.build(): {
-	root: Folder,
-	checkpoints: { SpawnLocation },
-	goal: BasePart,
-	startX: number,
-	goalX: number,
-}
-	local old = Workspace:FindFirstChild("KaijuDashLevel")
-	if old then
-		old:Destroy()
-	end
-	local root = Instance.new("Folder")
-	root.Name = "KaijuDashLevel"
-
-	local b = Builder.new(root)
-	local rng = Random.new(20261217)
-
-	-- Lava under the whole lane, and the street the kaiju stomps along behind it
-	local lava =
-		box(b.folders.Hazards, "Lava", LEVEL_MIN_X, LEVEL_MAX_X, -14, -10, C.Lava, Enum.Material.Neon, LANE_DEPTH + 1)
-	tag(lava, "Hazard", { DeathMessage = "You fell into the lava!" })
-	box(b.folders.Ground, "Street", LEVEL_MIN_X, LEVEL_MAX_X, -40, -1, C.Street, Enum.Material.Asphalt, 40, -26)
-	box(
-		b.folders.Ground,
-		"CityGround",
-		LEVEL_MIN_X,
-		LEVEL_MAX_X,
-		-40,
-		-1,
-		Color3.fromRGB(150, 150, 150),
-		Enum.Material.Concrete,
-		100,
-		-96
-	)
-	for x = LEVEL_MIN_X + 6, LEVEL_MAX_X - 6, 14 do
-		local line =
-			box(b.folders.Scenery, "RoadLine", x - 3, x + 3, -1, -0.92, C.Line, Enum.Material.SmoothPlastic, 0.6, -36)
-		line.CanCollide = false
-	end
-	-- Invisible walls at both ends
+function Builder:shell(): BasePart
+	local t = self.t
+	local key = self.def.key
+	local hazard = self:box("Hazards", "Pit", LEVEL_MIN_X, LEVEL_MAX_X, -14, -10, t.hazard, t.hazardMat, LANE_DEPTH + 1)
+	hazard.Transparency = t.hazardTransparency
+	tag(hazard, "Hazard", { DeathMessage = t.hazardMessage })
+	self:box("Ground", "Walkway", LEVEL_MIN_X, LEVEL_MAX_X, -40, -1, t.street, t.streetMat, 40, -26)
+	self:box("Ground", "BackGround", LEVEL_MIN_X, LEVEL_MAX_X, -40, -1, t.backGround, t.backGroundMat, 100, -96)
 	for _, wx in { -126, 1001 } do
-		local wall = box(b.folders.Ground, "BoundaryWall", wx - 1, wx + 1, -10, 120, C.White, nil, 30)
-		wall.Transparency = 1
+		self:box("Ground", "BoundaryWall", wx - 1, wx + 1, -10, 160, C.White, nil, 30).Transparency = 1
 	end
 
-	---------------------------------------------------------------- 0) Start
-	b:ground(-125, 70)
-	b:checkpoint(0) -- checkpoint 1 = the start
-	b:sign(-14, "A KAIJU IS LOOSE!", 10, 16)
-	b:sign(16, "RUN HOME  >>>", 9, 14)
+	-- Start
+	self:ground(-125, 70)
+	self:checkpoint(0)
+	self:sign(-14, string.format("LEVEL %d", self.index), 10, 12)
+	self:sign(16, self.def.name:upper(), 9, 16)
+
+	-- Finish
+	self:ground(850, 1000)
+	local goal
+	if key == "Jungle" then
+		goal = self:goalTreehouse(GOAL_X)
+		self:backdropJungle()
+	elseif key == "Volcano" then
+		goal = self:goalBunker(GOAL_X)
+		self:backdropVolcano()
+	elseif key == "Snow" then
+		goal = self:goalCabin(GOAL_X)
+		self:backdropSnow()
+	else
+		goal = self:goalHouse(GOAL_X)
+		self:backdropCity()
+	end
+	return goal
+end
+
+--------------------------------------------------------------------------------
+-- Course layouts (local x: start at 0, goal at 905, end ground from 850)
+-- Max jump: ~12 studs high, ~18 studs across at full speed. A spring launches ~34 studs high.
+--------------------------------------------------------------------------------
+
+local Layouts = {}
+
+-- Level 1: the original city course
+function Layouts.City(b)
 	b:coinRow(30, 54, 3)
 
-	---------------------------------------------------------------- 1) Blocks
+	-- Blocks
 	b:ground(70, 150)
 	b:mystery(85, 9, "Coin")
 	b:brick(89, 9)
@@ -1440,7 +2659,7 @@ function LevelBuilder.build(): {
 	b:pillar(136, 8)
 	b:coinArc(119, 133, 9, 4, 5)
 
-	---------------------------------------------------------------- 2) Pits
+	-- Pits
 	b:ground(150, 170)
 	b:coinArc(168, 178, 3, 5, 4)
 	b:ground(176, 196)
@@ -1449,19 +2668,18 @@ function LevelBuilder.build(): {
 	b:coinArc(219, 235, 3, 7, 5)
 	b:sign(210, "MIND THE GAPS", 9, 12)
 
-	---------------------------------------------------------------- 3) Staircases over a pit
+	-- Staircases over a pit
 	b:ground(232, 260)
 	b:stairs(236, 5, 1, 4, 2.5)
-	box(b.folders.Blocks, "StairTop", 256, 260, 0, 12.5, C.Brick, Enum.Material.Brick)
+	b:box("Blocks", "StairTop", 256, 260, 0, 12.5, b.t.brick, b.t.brickMat)
 	b:coinArc(258, 270, 14, 4, 4)
 	b:ground(268, 470)
 	b:stairs(268, 5, -1, 4, 2.5)
 
-	---------------------------------------------------------------- 4) Crabs and spikes
+	-- Crabs and spikes
 	b:checkpoint(300)
 	b:crab(310, 340, 0, 7)
 	b:crab(352, 384, 0, 9)
-	-- A high brick ceiling with a "!" block: you can still jump over the crab underneath it
 	b:brick(358, 12)
 	b:brick(362, 12)
 	b:mystery(366, 12, "Coin")
@@ -1471,25 +2689,24 @@ function LevelBuilder.build(): {
 	b:spikes(395, 403)
 	b:coinArc(392, 406, 4, 6, 5)
 
-	---------------------------------------------------------------- 5) Spring over a tall wall
+	-- Spring over a tall wall
 	b:sign(420, "BOING!", 8, 8)
 	b:spring(430)
-	box(b.folders.Blocks, "TallWall", 440, 446, 0, 22, C.Stone, Enum.Material.Cobblestone, 8)
-	box(b.folders.Blocks, "TallWallCap", 439.5, 446.5, 22, 23, C.StoneDark, Enum.Material.Slate, 9)
-	b:coinRow(431, 431, 12)
-	b:coinRow(431, 431, 20)
+	b:wall(440, 446, 22)
+	b:coin(431, 12)
+	b:coin(431, 20)
 	b:coinRow(435, 445, 30, 5)
 
-	---------------------------------------------------------------- 6) Moving platforms over lava
+	-- Moving platforms over lava
 	b:movingPlatform(482, 2, 8, "X", 6, 3.2, 0)
 	b:movingPlatform(506, 4, 8, "Y", 4, 2.6, 1.5)
 	b:movingPlatform(530, 3, 8, "X", 6, 3.0, 3)
-	b:coinRow(482, 482, 6)
-	b:coinRow(506, 506, 12)
-	b:coinRow(530, 530, 7)
+	b:coin(482, 6)
+	b:coin(506, 12)
+	b:coin(530, 7)
 	b:ground(548, 575)
 
-	---------------------------------------------------------------- 7) Crumbling bridge
+	-- Crumbling bridge
 	b:sign(560, "DON'T STOP!", 9, 12)
 	for _, px in { 582, 594, 606, 618, 630 } do
 		b:fallingPlatform(px, 0, 6)
@@ -1497,7 +2714,7 @@ function LevelBuilder.build(): {
 	end
 	b:ground(638, 840)
 
-	---------------------------------------------------------------- 8) Fire bars
+	-- Fire bars
 	b:checkpoint(650)
 	b:fireBar(682, 2, 5, 1.7, 0)
 	b:fireBar(722, 13, 6, -1.5, math.pi)
@@ -1505,78 +2722,272 @@ function LevelBuilder.build(): {
 	b:spikes(742, 750)
 	b:coinArc(739, 753, 4, 6, 5)
 
-	---------------------------------------------------------------- 9) Final sprint home
+	-- Final sprint home
 	b:mystery(772, 9, "Speed")
 	b:pillar(792, 4, 4)
 	b:pillar(814, 6, 4)
 	b:coinArc(833, 857, 3, 8, 6)
-	b:ground(850, 1000)
 	b:sign(870, "ALMOST HOME!", 9, 12)
-	b:house(HOUSE_X)
+end
 
-	---------------------------------------------------------------- Scenery
-	-- City skyline behind the street. Near the start the kaiju has already wrecked a few blocks.
-	local palette = {
-		Color3.fromRGB(150, 160, 180),
-		Color3.fromRGB(120, 130, 155),
-		Color3.fromRGB(175, 165, 150),
-		Color3.fromRGB(110, 115, 130),
-		Color3.fromRGB(160, 140, 130),
-	}
-	local x = LEVEL_MIN_X + 10
-	while x < LEVEL_MAX_X - 120 do
-		local w = rng:NextInteger(14, 26)
-		local h = rng:NextInteger(26, 80)
-		local wrecked = x < -10
-		local z = -66 - rng:NextInteger(0, 30)
-		if x < HOUSE_X - 60 or x > HOUSE_X + 60 then
-			b:building(
-				x + w / 2,
-				z,
-				w,
-				wrecked and h * 0.55 or h,
-				16,
-				palette[rng:NextInteger(1, #palette)],
-				rng,
-				wrecked and rng:NextNumber(-12, 12) or 0
-			)
-		end
-		x += w + rng:NextInteger(3, 10)
+-- Level 2: log rafts on a river, beetles, a chain of bouncy mushrooms over the swamp, thorn bars
+function Layouts.Jungle(b)
+	b:coinRow(30, 54, 3)
+
+	-- Crates and stumps
+	b:ground(70, 160)
+	b:mystery(88, 9, "Coin")
+	b:brick(92, 9)
+	b:mystery(96, 9, "Speed")
+	b:brick(100, 9)
+	b:coinRow(88, 100, 14, 4)
+	b:pillar(122, 6, 6)
+	b:pillar(142, 9, 6)
+	b:coinArc(125, 139, 10, 4, 5)
+
+	-- Log rafts across the river
+	b:sign(150, "LOGS AHEAD", 9, 12)
+	b:movingPlatform(172, 1.5, 10, "X", 5, 3.4, 0)
+	b:movingPlatform(194, 3, 8, "Y", 3, 2.8, 1)
+	b:movingPlatform(216, 1.5, 10, "X", 5, 3.0, 2.5)
+	b:coin(172, 5)
+	b:coin(194, 9)
+	b:coin(216, 5)
+	b:ground(232, 360)
+
+	-- Beetles and thorns
+	b:checkpoint(250)
+	b:crab(264, 292, 0, 8)
+	b:crab(302, 328, 0, 10)
+	b:mystery(315, 12, "Coin")
+	b:spikes(338, 346)
+	b:coinArc(335, 349, 4, 6, 5)
+
+	-- Bouncy mushrooms on little islands in the swamp
+	b:sign(352, "BOUNCE!", 9, 10)
+	for _, ix in { 376, 408, 440 } do
+		b:ground(ix - 5, ix + 5)
+		b:spring(ix)
+		b:coinArc(ix + 4, ix + 28, 14, 16, 5)
 	end
-	-- Rubble from the kaiju's rampage
-	for _ = 1, 14 do
-		local s = rng:NextNumber(2, 6)
-		newPart(b.folders.Scenery, {
-			Name = "Rubble",
-			Size = Vector3.new(s, s * 0.7, s),
-			CFrame = CFrame.new(rng:NextNumber(-180, -20), -1 + s * 0.3, rng:NextNumber(-60, -44))
-				* CFrame.Angles(rng:NextNumber(0, 1), rng:NextNumber(0, 3), rng:NextNumber(0, 1)),
-			Color = Color3.fromRGB(130, 130, 140),
-			Material = Enum.Material.Concrete,
-			CanCollide = false,
-			CanQuery = false,
+	b:ground(466, 560)
+
+	-- A giant stump: bounce over it
+	b:spring(486)
+	b:wall(496, 504, 16)
+	b:coin(487, 14)
+	b:coin(487, 22)
+	b:mystery(530, 9, "Speed")
+
+	-- Mossy logs that sink when you land
+	for _, px in { 572, 584, 596, 608, 620 } do
+		b:fallingPlatform(px, 0, 6)
+		b:coin(px, 4)
+	end
+	b:ground(632, 840)
+
+	-- Spinning thorns
+	b:checkpoint(650)
+	b:fireBar(690, 2, 5, 1.8, 0)
+	b:fireBar(740, 12, 6, -1.6, math.pi)
+	b:coinRow(710, 724, 3)
+	b:crab(770, 800, 0, 10)
+	b:spikes(815, 823)
+	b:coinArc(812, 826, 4, 6, 5)
+	b:coinArc(833, 857, 3, 8, 6)
+	b:sign(870, "TREEHOUSE AHEAD!", 9, 14)
+end
+
+-- Level 3: lava geysers, rocky islands in a lava lake, lifts and falling rocks
+function Layouts.Volcano(b)
+	b:coinRow(30, 54, 3)
+
+	-- First geysers: wait for the eruption to stop, then run
+	b:ground(70, 150)
+	b:sign(78, "WATCH THE VENTS", 9, 14)
+	b:geyser(100, 3, 1.2, 0)
+	b:geyser(124, 3, 1.2, 1.5)
+	b:coinRow(108, 116, 3, 4)
+	b:mystery(140, 9, "Coin")
+
+	-- Rocky islands in the lava lake
+	b:ground(150, 166)
+	b:ground(176, 186)
+	b:ground(196, 204)
+	b:ground(214, 226)
+	b:coinArc(164, 178, 3, 5, 4)
+	b:coinArc(184, 198, 3, 5, 4)
+	b:coinArc(202, 216, 3, 5, 4)
+	b:ground(236, 330)
+
+	-- Magma crabs and a double geyser
+	b:checkpoint(250)
+	b:crab(262, 290, 0, 9)
+	b:geyser(305, 2.6, 1.0, 0)
+	b:geyser(318, 2.6, 1.0, 1.3)
+	b:coinRow(300, 322, 8, 4)
+
+	-- Lifts over the lava
+	b:movingPlatform(342, 2, 8, "Y", 4, 2.8, 0)
+	b:movingPlatform(366, 3, 8, "X", 6, 3.0, 1.5)
+	b:movingPlatform(392, 6, 8, "Y", 5, 2.6, 3)
+	b:coin(342, 8)
+	b:coin(366, 7)
+	b:coin(392, 14)
+
+	-- Obsidian staircases with a lava gap between them, then more vents
+	b:ground(406, 436)
+	b:stairs(420, 4, 1, 4, 3)
+	b:coinArc(434, 450, 15, 4, 4)
+	b:ground(446, 560)
+	b:stairs(446, 4, -1, 4, 3)
+	b:geyser(480, 3.2, 1.3, 0.4)
+	b:geyser(494, 3.2, 1.3, 2)
+	b:mystery(520, 9, "Speed")
+
+	-- Falling rocks over lava
+	for _, px in { 572, 584, 596, 608, 620 } do
+		b:fallingPlatform(px, 0, 6)
+		b:coin(px, 4)
+	end
+	b:ground(632, 840)
+
+	-- Fire bars and a wave of geysers
+	b:checkpoint(650)
+	b:fireBar(680, 2, 5, 2.0, 0)
+	b:geyser(708, 2.4, 0.9, 0)
+	b:geyser(720, 2.4, 0.9, 0.4)
+	b:geyser(732, 2.4, 0.9, 0.8)
+	b:fireBar(770, 13, 6, -1.8, math.pi)
+	b:crab(795, 830, 0, 11)
+	b:coinArc(833, 857, 3, 8, 6)
+	b:sign(870, "BUNKER AHEAD!", 9, 12)
+end
+
+-- Level 4: falling icicles, thin ice, snow crabs, an ice wall, sliding floes and frost bars
+function Layouts.Snow(b)
+	b:coinRow(30, 54, 3)
+
+	-- Icicles under an icy ledge: keep running!
+	b:ground(70, 170)
+	b:sign(78, "FALLING ICE!", 9, 12)
+	b:overhang(90, 154, 17)
+	for ix = 98, 146, 8 do
+		b:icicle(ix, 17)
+	end
+	b:coinRow(96, 148, 3, 4)
+
+	-- Thin ice over freezing water
+	for _, px in { 182, 194, 206, 218, 230 } do
+		b:fallingPlatform(px, 0, 6)
+		b:coin(px, 4)
+	end
+	b:ground(242, 430)
+
+	-- Snow crabs and ice spikes
+	b:checkpoint(255)
+	b:crab(270, 300, 0, 10)
+	b:crab(310, 336, 0, 12)
+	b:brick(318, 12)
+	b:mystery(322, 12, "Coin")
+	b:brick(326, 12)
+	b:spikes(345, 353)
+	b:coinArc(342, 356, 4, 6, 5)
+
+	-- Spring over the ice wall
+	b:spring(392)
+	b:wall(402, 408, 22)
+	b:coin(393, 12)
+	b:coin(393, 20)
+	b:coinRow(397, 407, 30, 5)
+
+	-- Sliding ice floes
+	b:movingPlatform(442, 2, 8, "X", 6, 3.0, 0)
+	b:movingPlatform(466, 4, 8, "Y", 4, 2.4, 1.2)
+	b:movingPlatform(490, 3, 8, "X", 6, 2.8, 2.6)
+	b:coin(442, 6)
+	b:coin(466, 12)
+	b:coin(490, 7)
+	b:ground(508, 840)
+
+	-- More icicles, then an ice pyramid
+	b:mystery(520, 9, "Speed")
+	b:overhang(530, 594, 17)
+	for ix = 536, 588, 8 do
+		b:icicle(ix, 17)
+	end
+	b:stairs(604, 4, 1, 4, 3)
+	b:stairs(620, 4, -1, 4, 3)
+	b:coinArc(612, 628, 15, 4, 5)
+
+	-- Frost bars
+	b:checkpoint(650)
+	b:fireBar(690, 2, 5, 1.9, 0)
+	b:fireBar(735, 13, 6, -1.7, math.pi)
+	b:crab(760, 800, 0, 12)
+	b:spikes(812, 820)
+	b:coinArc(809, 823, 4, 6, 5)
+	b:coinArc(833, 857, 3, 8, 6)
+	b:sign(870, "CABIN AHEAD!", 9, 12)
+end
+
+--------------------------------------------------------------------------------
+-- Build them all
+--------------------------------------------------------------------------------
+
+export type BuiltLevel = {
+	index: number,
+	def: any,
+	folder: Folder,
+	checkpoints: { SpawnLocation },
+	goal: BasePart,
+	startX: number,
+	goalX: number,
+}
+
+function LevelBuilder.build(): { BuiltLevel }
+	for _, name in { "KaijuDashLevels", "KaijuDashLevel" } do
+		local old = Workspace:FindFirstChild(name)
+		if old then
+			old:Destroy()
+		end
+	end
+	local root = Instance.new("Folder")
+	root.Name = "KaijuDashLevels"
+
+	local counters = { coins = 0 }
+	local built = {}
+	for index, def in Levels.list do
+		local folder = Instance.new("Folder")
+		folder.Name = "Level" .. index
+		folder.Parent = root
+
+		local b = Builder.new(folder, index, def, counters)
+		local coinsBefore = counters.coins
+		local goal = b:shell()
+		local layout = Layouts[def.key] or Layouts.City
+		layout(b)
+
+		local startX = Levels.origin(index)
+		folder:SetAttribute("Index", index)
+		folder:SetAttribute("Key", def.key)
+		folder:SetAttribute("Name", def.name)
+		folder:SetAttribute("StartX", startX)
+		folder:SetAttribute("GoalX", startX + GOAL_X)
+		folder:SetAttribute("CoinCount", counters.coins - coinsBefore)
+
+		table.insert(built, {
+			index = index,
+			def = def,
+			folder = folder,
+			checkpoints = b.checkpoints,
+			goal = goal,
+			startX = startX,
+			goalX = startX + GOAL_X,
 		})
 	end
-	for tx = -100, 980, 34 do
-		b:tree(tx + rng:NextNumber(-6, 6), -46 - rng:NextNumber(0, 4), rng:NextNumber(0.9, 1.4))
-	end
-	for cx = -150, 1050, 85 do
-		b:cloud(cx + rng:NextNumber(-20, 20), rng:NextNumber(62, 80), -110, rng)
-	end
-
-	root:SetAttribute("StartX", 0)
-	root:SetAttribute("GoalX", HOUSE_X)
-	root:SetAttribute("CoinCount", b.coinCount)
 	root.Parent = Workspace
-
-	local goal = b.folders.Home:FindFirstChild("GoalTrigger") :: BasePart
-	return {
-		root = root,
-		checkpoints = b.checkpoints,
-		goal = goal,
-		startX = 0,
-		goalX = HOUSE_X,
-	}
+	return built
 end
 
 return LevelBuilder
@@ -1585,22 +2996,22 @@ return LevelBuilder
       </Item>
     </Item>
   </Item>
-  <Item class="SoundService" referent="10">
+  <Item class="SoundService" referent="11">
     <Properties>
       <string name="Name">SoundService</string>
     </Properties>
   </Item>
-  <Item class="StarterGui" referent="11">
+  <Item class="StarterGui" referent="12">
     <Properties>
       <string name="Name">StarterGui</string>
     </Properties>
   </Item>
-  <Item class="StarterPack" referent="12">
+  <Item class="StarterPack" referent="13">
     <Properties>
       <string name="Name">StarterPack</string>
     </Properties>
   </Item>
-  <Item class="StarterPlayer" referent="13">
+  <Item class="StarterPlayer" referent="14">
     <Properties>
       <string name="Name">StarterPlayer</string>
       <float name="CharacterJumpPower">62</float>
@@ -1608,15 +3019,15 @@ return LevelBuilder
       <float name="CharacterWalkSpeed">24</float>
       <bool name="EnableMouseLockOption">false</bool>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="14">
+    <Item class="StarterPlayerScripts" referent="15">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="Folder" referent="15">
+      <Item class="Folder" referent="16">
         <Properties>
           <string name="Name">KaijuDashClient</string>
         </Properties>
-        <Item class="ModuleScript" referent="16">
+        <Item class="ModuleScript" referent="17">
           <Properties>
             <string name="Name">Audio</string>
             <string name="Source"><![CDATA[-- Audio
@@ -1633,6 +3044,7 @@ return LevelBuilder
 --   * a heartbeat loop when the kaiju is very close
 --   * music muffles when you die and ducks under the victory fanfare
 --   * a music on/off switch
+--   * one music track per level (falls back to the main "Music" track if a level's is missing)
 
 local ContentProvider = game:GetService("ContentProvider")
 local Debris = game:GetService("Debris")
@@ -1678,6 +3090,8 @@ function Audio.new()
 	self.musicEq.Parent = self.musicGroup
 
 	self.music = nil :: Sound?
+	self.musicName = nil :: string? -- which template the music loop was made from
+	self.track = "Music" -- the track the current level wants
 	self.heartbeat = nil :: Sound?
 	self.musicOn = true
 	self.intensity = 0
@@ -1739,17 +3153,9 @@ function Audio:_setId(name: string, soundId: string)
 		end)
 	end)
 
-	if name == "Music" then
-		if self.music then
-			self.music:Destroy()
-		end
-		local music = template:Clone()
-		music.Name = "KaijuDash_MusicLoop"
-		music.Looped = true
-		music.Parent = SoundService
-		self.music = music
-		if self.musicOn then
-			music:Play()
+	if entry.music then
+		if name == self.track or name == "Music" or name == self.musicName then
+			self:_startMusic(true)
 		end
 	elseif name == "Heartbeat" then
 		if self.heartbeat then
@@ -1763,6 +3169,43 @@ function Audio:_setId(name: string, soundId: string)
 		self.heartbeat = beat
 		beat:Play()
 	end
+end
+
+-- (Re)starts the music loop with the current level's track, or "Music" if it has no id yet.
+function Audio:_startMusic(force: boolean?)
+	local name = if self.templates[self.track] then self.track else "Music"
+	local template = self.templates[name]
+	if not template or (not force and name == self.musicName and self.music) then
+		return
+	end
+	if self.music then
+		if self.musicName == name and self.music.SoundId == template.SoundId then
+			return
+		end
+		self.music:Destroy()
+		self.music = nil
+	end
+	local music = template:Clone()
+	music.Name = "KaijuDash_MusicLoop"
+	music.Looped = true
+	music.Parent = SoundService
+	self.music = music
+	self.musicName = name
+	if self.musicOn then
+		music:Play()
+	end
+end
+
+-- Switches the background music, e.g. setTrack("MusicJungle") when entering the jungle.
+function Audio:setTrack(name: string)
+	if not Config.AUDIO[name] then
+		name = "Music"
+	end
+	if self.track == name and self.music then
+		return
+	end
+	self.track = name
+	self:_startMusic()
 end
 
 function Audio:has(name: string): boolean
@@ -1852,7 +3295,7 @@ function Audio:update(dt: number)
 	self.duck += (self.duckTarget - self.duck) * (1 - math.exp(-dt * 3))
 
 	local music = self.music
-	local template = self.templates.Music
+	local template = self.musicName and self.templates[self.musicName]
 	if music and template then
 		music.PlaybackSpeed = 1 + 0.08 * self.intensity
 		music.Volume = template.Volume * (0.75 + 0.35 * self.intensity) * self.duck
@@ -1871,12 +3314,13 @@ return Audio
 ]]></string>
           </Properties>
         </Item>
-        <Item class="LocalScript" referent="17">
+        <Item class="LocalScript" referent="18">
           <Properties>
             <string name="Name">ClientMain</string>
             <string name="Source"><![CDATA[-- KaijuDashClient
 -- Runs the game for the local player: side-scrolling camera and controls, the kaiju chase,
--- obstacles, deaths, and the walk into your house when you win.
+-- obstacles, deaths, the walk into the shelter when you win, and switching between the themed
+-- levels (lighting, weather, music and monster colors).
 
 local Debris = game:GetService("Debris")
 local Players = game:GetService("Players")
@@ -1890,22 +3334,28 @@ if not game:IsLoaded() then
 end
 
 local player = Players.LocalPlayer
-local Config = require(ReplicatedStorage:WaitForChild("KaijuDash"):WaitForChild("Config"))
+local Shared = ReplicatedStorage:WaitForChild("KaijuDash")
+local Config = require(Shared:WaitForChild("Config"))
+local Levels = require(Shared:WaitForChild("Levels"))
 local remotes = ReplicatedStorage:WaitForChild("KaijuDashRemotes")
 local RunEvent = remotes:WaitForChild("RunEvent") :: RemoteEvent
 local RequestDeath = remotes:WaitForChild("RequestDeath") :: RemoteEvent
 local Collected = remotes:WaitForChild("Collected") :: RemoteEvent
 local RequestRestart = remotes:WaitForChild("RequestRestart") :: RemoteEvent
-local level = Workspace:WaitForChild("KaijuDashLevel")
+local levelsFolder = Workspace:WaitForChild("KaijuDashLevels")
 
 local Hud = require(script.Parent:WaitForChild("Hud"))
 local Kaiju = require(script.Parent:WaitForChild("Kaiju"))
 local Obstacles = require(script.Parent:WaitForChild("Obstacles"))
 local Audio = require(script.Parent:WaitForChild("Audio"))
 
-local START_X = level:GetAttribute("StartX") or 0
-local GOAL_X = level:GetAttribute("GoalX") or 905
 local LANE_Z = Config.LANE_Z
+
+-- The level being played (set by applyLevel)
+local currentLevel = 0
+local levelDef = Levels.list[1]
+local START_X = 0
+local GOAL_X = Levels.GOAL_OFFSET
 
 local localFolder = Instance.new("Folder")
 localFolder.Name = "KaijuDashLocal"
@@ -1943,8 +3393,11 @@ local zoom = Config.CAMERA_DISTANCE
 local shake = 0
 local snapCamera = true
 
-local door = level:FindFirstChild("Home") and level.Home:FindFirstChild("Door") :: BasePart?
-local doorColor = door and door.Color
+local door: BasePart? = nil
+local doorColor: Color3? = nil
+local newRun = true -- true until the first spawn of a run (shows the level name)
+local progress = { unlocked = 1, bests = {} :: { any } }
+local lastWin: any = nil
 
 local kaiju -- assigned below (callbacks refer to it)
 
@@ -2042,12 +3495,65 @@ local function confetti(center: Vector3)
 	end
 end
 
+local openLevelSelect -- defined below
+
+local function restartAt(index: number)
+	hud:hideWin()
+	hud:hideLevelSelect()
+	RequestRestart:FireServer(index)
+end
+
+local function showWinScreen(info: any)
+	lastWin = info
+	local index = info.level or currentLevel
+	local levelsButton = {
+		text = "🗺️ Levels",
+		callback = function()
+			hud:hideWin()
+			openLevelSelect()
+		end,
+	}
+	if info.isLast then
+		hud:showWin(info, {
+			text = "↻ RUN AGAIN",
+			callback = function()
+				restartAt(index)
+			end,
+		}, {
+			{
+				text = "▶ Level 1",
+				callback = function()
+					restartAt(1)
+				end,
+			},
+			levelsButton,
+		})
+	else
+		hud:showWin(info, {
+			text = "NEXT LEVEL ▶",
+			callback = function()
+				restartAt(index + 1)
+			end,
+		}, {
+			{
+				text = "↻ Replay",
+				callback = function()
+					restartAt(index)
+				end,
+			},
+			levelsButton,
+		})
+	end
+end
+
 local function celebrate(info: Hud.WinInfo)
 	won = true
 	finalTime = info.time
 	kaiju:defeated()
 	hud:setDanger(nil, Config.KAIJU_DANGER_GAP)
-	hud:banner("HOME SWEET HOME!", Color3.fromRGB(255, 220, 90), 2.5, "GRONK can't get you here!")
+	local cheer = levelDef.key == "City" and "HOME SWEET HOME!"
+		or string.format("SAFE IN %s!", string.upper(levelDef.goalName))
+	hud:banner(cheer, Color3.fromRGB(255, 220, 90), 2.5, "GRONK can't get you here!")
 	audio:setDanger(0)
 	audio:duckMusic(0.25)
 	audio:play("Win")
@@ -2061,7 +3567,8 @@ local function celebrate(info: Hud.WinInfo)
 	local myCharacter, myHumanoid, myRoot = character, humanoid, root
 	if myHumanoid and myRoot then
 		myHumanoid.WalkSpeed = Config.WALK_SPEED * 0.6
-		myHumanoid:MoveTo(Vector3.new(GOAL_X, myRoot.Position.Y, -5.2))
+		local doorZ = door and math.max(door.Position.Z + 1, -5.2) or -5.2
+		myHumanoid:MoveTo(Vector3.new(GOAL_X, myRoot.Position.Y, doorZ))
 		confetti(myRoot.Position + Vector3.new(0, 6, 0))
 	end
 
@@ -2077,10 +3584,7 @@ local function celebrate(info: Hud.WinInfo)
 				end
 			end
 		end
-		hud:showWin(info, function()
-			hud:hideWin()
-			RequestRestart:FireServer()
-		end)
+		showWinScreen(info)
 	end)
 end
 
@@ -2115,17 +3619,19 @@ kaiju = Kaiju.new(localFolder, {
 		slowUntil = os.clock() + Config.FIREBALL_SLOW_TIME
 		shake = math.max(shake, 0.8)
 		audio:play("Burn", { vary = 0.1, maxLength = 2 })
-		hud:flash(Color3.fromRGB(255, 140, 40), 0.55)
-		hud:banner("SCORCHED!", Color3.fromRGB(255, 150, 60), 0.9, "Fireball hit! You're slowed down!")
+		local fireColor = levelDef.kaiju.fire
+		hud:flash(fireColor, 0.55)
+		hud:banner(levelDef.hitText, fireColor, 0.9, "Fireball hit! You're slowed down!")
 		if root then
 			local fire = Instance.new("Fire")
 			fire.Size = 4
+			fire.Color = fireColor
+			fire.SecondaryColor = fireColor:Lerp(Color3.new(1, 1, 1), 0.5)
 			fire.Parent = root
 			Debris:AddItem(fire, Config.FIREBALL_SLOW_TIME)
 		end
 	end,
 })
-kaiju:setGoalX(GOAL_X)
 
 local obstacles = Obstacles.new(localFolder, {
 	onDeath = function(reason: string)
@@ -2168,7 +3674,143 @@ local obstacles = Obstacles.new(localFolder, {
 	onCrumble = function(platform: BasePart)
 		audio:play("Crumble", { parent = platform, rollOff = 40, vary = 0.12, maxLength = 1.5 })
 	end,
+	onGeyser = function(vent: BasePart)
+		audio:play("Geyser", { parent = vent, rollOff = 25, vary = 0.1, maxLength = 2 })
+	end,
+	onIcicle = function(icicle: BasePart, landed: boolean)
+		if landed then
+			audio:play("Icicle", { parent = icicle, rollOff = 30, vary = 0.1 })
+		else
+			audio:play("Icicle", { parent = icicle, rollOff = 20, volume = 0.35, pitch = 1.5, maxLength = 0.4 })
+		end
+	end,
 })
+
+--------------------------------------------------------------------------------
+-- Levels: lighting, weather, music and the monster's colors
+--------------------------------------------------------------------------------
+
+local weatherPart = Instance.new("Part")
+weatherPart.Name = "Weather"
+weatherPart.Anchored = true
+weatherPart.CanCollide = false
+weatherPart.CanQuery = false
+weatherPart.CanTouch = false
+weatherPart.Transparency = 1
+weatherPart.Parent = localFolder
+local weatherEmitter = Instance.new("ParticleEmitter")
+weatherEmitter.Enabled = false
+weatherEmitter.Shape = Enum.ParticleEmitterShape.Box
+weatherEmitter.ShapeStyle = Enum.ParticleEmitterShapeStyle.Volume
+weatherEmitter.Parent = weatherPart
+local weatherMode: string? = nil
+
+local function setWeather(def: any)
+	local w = def.weather
+	weatherMode = w and w.mode or nil
+	if not w then
+		weatherEmitter.Enabled = false
+		return
+	end
+	weatherEmitter.Color = ColorSequence.new(w.color)
+	weatherEmitter.LightEmission = w.lightEmission or 0
+	weatherEmitter.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, w.size[1]),
+		NumberSequenceKeypoint.new(0.5, w.size[2]),
+		NumberSequenceKeypoint.new(1, 0),
+	})
+	weatherEmitter.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1),
+		NumberSequenceKeypoint.new(0.15, 0.1),
+		NumberSequenceKeypoint.new(0.85, 0.2),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	weatherEmitter.Rate = w.rate
+	weatherEmitter.Speed = NumberRange.new(w.speed[1], w.speed[2])
+	weatherEmitter.Lifetime = NumberRange.new(w.lifetime[1], w.lifetime[2])
+	weatherEmitter.Acceleration = w.acceleration or Vector3.zero
+	weatherEmitter.SpreadAngle = Vector2.new(w.spread or 0, w.spread or 0)
+	weatherEmitter.RotSpeed = NumberRange.new(-60, 60)
+	if w.mode == "sky" then
+		weatherPart.Size = Vector3.new(170, 1, 70)
+		weatherEmitter.EmissionDirection = Enum.NormalId.Bottom
+	elseif w.mode == "ground" then
+		weatherPart.Size = Vector3.new(150, 1, 50)
+		weatherEmitter.EmissionDirection = Enum.NormalId.Top
+	else
+		weatherPart.Size = Vector3.new(130, 26, 40)
+		weatherEmitter.EmissionDirection = Enum.NormalId.Top
+	end
+	weatherEmitter.Enabled = true
+	weatherEmitter:Clear()
+end
+
+local function applyLevel(index: number)
+	index = math.clamp(index, 1, #Levels.list)
+	if index == currentLevel then
+		return
+	end
+	currentLevel = index
+	levelDef = Levels.list[index]
+	local folder = levelsFolder:FindFirstChild("Level" .. index)
+	START_X = folder and folder:GetAttribute("StartX") or Levels.origin(index)
+	GOAL_X = folder and folder:GetAttribute("GoalX") or (Levels.origin(index) + Levels.GOAL_OFFSET)
+
+	if door and doorColor then
+		door.Color = doorColor
+	end
+	local home = folder and folder:FindFirstChild("Home")
+	door = home and home:FindFirstChild("Door") :: BasePart?
+	doorColor = door and door.Color
+
+	kaiju:setTheme(levelDef)
+	kaiju:setGoalX(GOAL_X)
+	Levels.applyLighting(levelDef)
+	setWeather(levelDef)
+	audio:setTrack(levelDef.music)
+	hud:setLevel(index, levelDef.name, levelDef.emoji, levelDef.goalIcon or "🏠")
+end
+
+applyLevel(player:GetAttribute("Level") or 1)
+
+local function levelEntries()
+	local entries = {}
+	for i, def in Levels.list do
+		local best = progress.bests[i]
+		table.insert(entries, {
+			name = def.name,
+			emoji = def.emoji,
+			unlocked = i <= progress.unlocked,
+			best = typeof(best) == "number" and best or nil,
+			current = i == currentLevel,
+		})
+	end
+	return entries
+end
+
+function openLevelSelect()
+	hud:showLevelSelect(levelEntries(), function(index: number)
+		restartAt(index)
+	end)
+end
+
+hud.onLevelsButton = function()
+	if hud:isLevelSelectOpen() then
+		hud:hideLevelSelect()
+		if hud.onLevelSelectClosed then
+			hud.onLevelSelectClosed()
+		end
+	else
+		hud:hideWin()
+		openLevelSelect()
+	end
+end
+hud.onLevelSelectClosed = function()
+	-- Closed the menu while standing in the shelter: bring back the level-complete screen
+	if won and lastWin then
+		showWinScreen(lastWin)
+	end
+end
 
 --------------------------------------------------------------------------------
 -- Character lifecycle
@@ -2183,6 +3825,7 @@ local function onCharacterAdded(newCharacter: Model)
 		return
 	end
 
+	applyLevel(player:GetAttribute("Level") or currentLevel)
 	character, humanoid, root = newCharacter, hum, hrp
 	alive = true
 	won = player:GetAttribute("Won") == true
@@ -2199,9 +3842,20 @@ local function onCharacterAdded(newCharacter: Model)
 	local checkpointX = player:GetAttribute("CheckpointX") or START_X
 	kaiju:reset(checkpointX - Config.KAIJU_START_GAP)
 	audio:muffle(false)
+	local intro = nil
+	if newRun then
+		newRun = false
+		intro = string.format(
+			"%s Level %d: %s — run to %s!",
+			levelDef.emoji,
+			currentLevel,
+			levelDef.name,
+			levelDef.goalName
+		)
+	end
 	hud:countdown(Config.KAIJU_GRACE_TIME, function()
 		audio:play("Countdown")
-	end)
+	end, intro)
 
 	hum.StateChanged:Connect(function(_, new)
 		if new == Enum.HumanoidStateType.Jumping then
@@ -2219,15 +3873,20 @@ local function onCharacterAdded(newCharacter: Model)
 	end)
 end
 
--- Music on/off: button in the corner, or press M
+-- Music on/off: button in the corner, or press M. Level menu: button, or press L.
 local function toggleMusic()
 	audio:setMusicEnabled(not audio:isMusicEnabled())
 	hud:setMusicButton(audio:isMusicEnabled())
 end
 hud.onMusicToggle = toggleMusic
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
-	if not gameProcessed and input.KeyCode == Enum.KeyCode.M then
+	if gameProcessed then
+		return
+	end
+	if input.KeyCode == Enum.KeyCode.M then
 		toggleMusic()
+	elseif input.KeyCode == Enum.KeyCode.L then
+		hud.onLevelsButton()
 	end
 end)
 
@@ -2239,14 +3898,17 @@ end
 RunEvent.OnClientEvent:Connect(function(kind: string, data: any)
 	if kind == "Checkpoint" then
 		hud:banner("CHECKPOINT!", Color3.fromRGB(110, 230, 120), 1.4, "You'll come back here if you get caught")
-		obstacles:markCheckpoint(data)
+		obstacles:markCheckpoint(currentLevel, data)
 		audio:play("Checkpoint")
 	elseif kind == "Win" then
+		data.goalIcon = levelDef.goalIcon
 		celebrate(data)
 	elseif kind == "RunReset" then
 		won = false
 		finalTime = nil
+		lastWin = nil
 		runCoins = 0
+		newRun = true
 		hud:setCoins(0)
 		hud:hideWin()
 		obstacles:resetRun()
@@ -2254,6 +3916,20 @@ RunEvent.OnClientEvent:Connect(function(kind: string, data: any)
 		audio:duckMusic(1)
 		if door and doorColor then
 			door.Color = doorColor
+		end
+		if typeof(data) == "table" and typeof(data.level) == "number" then
+			applyLevel(data.level)
+		end
+	elseif kind == "Progress" then
+		if typeof(data) == "table" then
+			local before = progress.unlocked
+			progress.unlocked = data.unlocked or progress.unlocked
+			progress.bests = data.bests or progress.bests
+			if hud:isLevelSelectOpen() then
+				openLevelSelect() -- refresh
+			elseif progress.unlocked > before and before == 1 and not won then
+				hud:announce("🗺️ Saved progress loaded: press L to pick a level")
+			end
 		end
 	elseif kind == "Announce" then
 		hud:announce(data)
@@ -2271,7 +3947,7 @@ RunService.Stepped:Connect(function(_, dt)
 	if character and humanoid and root and root.Parent then
 		info = { character = character, root = root, humanoid = humanoid, alive = alive }
 	end
-	obstacles:animate(dt, serverTime, info)
+	obstacles:animate(dt, serverTime, info, info and info.root.Position.X or camX)
 
 	if not info then
 		kaiju:update(dt, { x = camX, y = 0, velX = 0, alive = false, root = nil })
@@ -2366,6 +4042,15 @@ RunService:BindToRenderStep("KaijuDashCamera", Enum.RenderPriority.Camera.Value 
 	camera.CFrame = CFrame.lookAt(eye, focus)
 	camera.FieldOfView = Config.CAMERA_FOV
 
+	-- Weather follows the camera
+	if weatherMode == "sky" then
+		weatherPart.CFrame = CFrame.new(camX + 10, camY + 45, -8)
+	elseif weatherMode == "ground" then
+		weatherPart.CFrame = CFrame.new(camX + 10, -4, -10)
+	elseif weatherMode then
+		weatherPart.CFrame = CFrame.new(camX + 8, camY + 8, -6)
+	end
+
 	-- HUD
 	if finalTime then
 		hud:setTimer(finalTime)
@@ -2386,7 +4071,7 @@ RunService:BindToRenderStep("KaijuDashCamera", Enum.RenderPriority.Camera.Value 
 
 	local now = os.clock()
 	if alive and now < slowUntil then
-		hud:setBoost("🔥 SCORCHED!")
+		hud:setBoost("🔥 " .. levelDef.hitText)
 	elseif alive and now < boostUntil then
 		hud:setBoost(string.format("⚡ SPEED BOOTS %ds", math.ceil(boostUntil - now)))
 	else
@@ -2396,12 +4081,13 @@ end)
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="18">
+        <Item class="ModuleScript" referent="19">
           <Properties>
             <string name="Name">Hud</string>
             <string name="Source"><![CDATA[-- Hud
--- All on-screen UI, built in code: timer, coins, a progress bar showing you, the kaiju and home,
--- a danger meter with a red screen edge, pop-up banners and the "You made it home!" screen.
+-- All on-screen UI, built in code: timer, coins, level name, a progress bar showing you, the kaiju
+-- and the goal, a danger meter with a red screen edge, pop-up banners, the level-complete screen and
+-- the level select menu.
 
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
@@ -2455,7 +4141,43 @@ export type WinInfo = {
 	newBest: boolean,
 	coins: number,
 	deaths: number,
+	goalName: string?,
+	goalIcon: string?,
+	isLast: boolean?,
+	unlockedNext: boolean?,
 }
+
+export type WinButton = { text: string, color: Color3?, callback: () -> () }
+
+export type LevelEntry = {
+	name: string,
+	emoji: string,
+	unlocked: boolean,
+	best: number?,
+	current: boolean,
+}
+
+local function button(props: { [string]: any }, parent: Instance): TextButton
+	local b = create("TextButton", {
+		BackgroundColor3 = Color3.fromRGB(90, 200, 100),
+		Font = FONT,
+		TextColor3 = WHITE,
+		TextScaled = true,
+		AutoButtonColor = true,
+	}, parent)
+	for key, value in props do
+		b[key] = value
+	end
+	corner(b, 12)
+	stroke(b, 3)
+	create("UIPadding", {
+		PaddingTop = UDim.new(0, 8),
+		PaddingBottom = UDim.new(0, 8),
+		PaddingLeft = UDim.new(0, 10),
+		PaddingRight = UDim.new(0, 10),
+	}, b)
+	return b
+end
 
 function Hud.formatTime(seconds: number): string
 	local minutes = math.floor(seconds / 60)
@@ -2556,7 +4278,7 @@ function Hud.new(player: Player)
 		Position = UDim2.fromScale(0, 0.2),
 		ZIndex = 3,
 	}, bar)
-	label({
+	self.goalMarker = label({
 		Text = "🏠",
 		AnchorPoint = Vector2.new(0, 0.5),
 		Position = UDim2.new(1, 4, 0.5, 0),
@@ -2580,6 +4302,15 @@ function Hud.new(player: Player)
 		TextColor3 = Color3.fromRGB(255, 220, 80),
 	}, coinBox)
 
+	-- Top left, under the coins: which level is this?
+	self.levelLabel = label({
+		Name = "LevelName",
+		Position = UDim2.new(0, 16, 0, 102),
+		Size = UDim2.fromOffset(300, 24),
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Text = "",
+	}, gui)
+
 	-- Bottom centre: how close is the kaiju?
 	self.dangerLabel = label({
 		Name = "DangerText",
@@ -2600,7 +4331,7 @@ function Hud.new(player: Player)
 		TextXAlignment = Enum.TextXAlignment.Left,
 		TextTransparency = 0.15,
 		Text = isTouch and "Stick: run   •   Button: jump"
-			or "A / D or ← / →: run   •   Space: jump (hold = higher)",
+			or "A / D or ← / →: run   •   Space: jump (hold = higher)   •   L: levels",
 	}, gui)
 
 	-- Top right: power-up and announcements
@@ -2640,6 +4371,33 @@ function Hud.new(player: Player)
 		end
 	end)
 
+	-- Bottom right, above music: level select
+	self.levelsButton = create("TextButton", {
+		Name = "LevelsButton",
+		AnchorPoint = Vector2.new(1, 1),
+		Position = UDim2.new(1, -16, 1, -60),
+		Size = UDim2.fromOffset(150, 36),
+		BackgroundColor3 = Color3.fromRGB(30, 30, 45),
+		BackgroundTransparency = 0.35,
+		Font = FONT,
+		Text = "🗺️ Levels",
+		TextColor3 = WHITE,
+		TextScaled = true,
+	}, gui)
+	corner(self.levelsButton, 10)
+	create("UIPadding", {
+		PaddingTop = UDim.new(0, 6),
+		PaddingBottom = UDim.new(0, 6),
+		PaddingLeft = UDim.new(0, 8),
+		PaddingRight = UDim.new(0, 8),
+	}, self.levelsButton)
+	self.onLevelsButton = nil :: (() -> ())?
+	self.levelsButton.Activated:Connect(function()
+		if self.onLevelsButton then
+			self.onLevelsButton()
+		end
+	end)
+
 	self.announceLabel = label({
 		Name = "Announce",
 		AnchorPoint = Vector2.new(1, 0),
@@ -2675,20 +4433,21 @@ function Hud.new(player: Player)
 	self.subStroke.Transparency = 1
 	self.bannerToken = 0
 
-	-- Win screen
+	-- Level complete screen
 	local win = create("Frame", {
 		Name = "WinScreen",
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.55),
-		Size = UDim2.fromOffset(420, 330),
+		Size = UDim2.fromOffset(460, 370),
 		BackgroundColor3 = Color3.fromRGB(40, 36, 70),
 		BackgroundTransparency = 0.1,
 		Visible = false,
+		ZIndex = 5,
 	}, gui)
 	corner(win, 20)
 	stroke(win, 4, Color3.fromRGB(255, 210, 80))
 	create("UIScale", { Name = "Scale", Scale = 1 }, win)
-	label({
+	self.winTitle = label({
 		Text = "🏠 YOU MADE IT HOME! 🏠",
 		Position = UDim2.fromOffset(20, 18),
 		Size = UDim2.new(1, -40, 0, 44),
@@ -2696,50 +4455,113 @@ function Hud.new(player: Player)
 	}, win)
 	self.winTime = label({
 		Text = "",
-		Position = UDim2.fromOffset(20, 76),
-		Size = UDim2.new(1, -40, 0, 40),
+		Position = UDim2.fromOffset(20, 72),
+		Size = UDim2.new(1, -40, 0, 38),
 	}, win)
 	self.winBest = label({
 		Text = "",
-		Position = UDim2.fromOffset(20, 122),
-		Size = UDim2.new(1, -40, 0, 28),
+		Position = UDim2.fromOffset(20, 114),
+		Size = UDim2.new(1, -40, 0, 26),
 		TextColor3 = Color3.fromRGB(150, 230, 255),
 	}, win)
 	self.winStats = label({
 		Text = "",
-		Position = UDim2.fromOffset(20, 160),
-		Size = UDim2.new(1, -40, 0, 26),
+		Position = UDim2.fromOffset(20, 146),
+		Size = UDim2.new(1, -40, 0, 24),
 		TextColor3 = Color3.fromRGB(230, 230, 230),
 	}, win)
-	self.playAgain = create("TextButton", {
-		Name = "PlayAgain",
-		AnchorPoint = Vector2.new(0.5, 1),
-		Position = UDim2.new(0.5, 0, 1, -24),
-		Size = UDim2.fromOffset(240, 64),
-		BackgroundColor3 = Color3.fromRGB(90, 200, 100),
-		Font = FONT,
-		Text = "RUN AGAIN!",
-		TextColor3 = WHITE,
-		TextScaled = true,
-		AutoButtonColor = true,
+	self.winNote = label({
+		Text = "",
+		Position = UDim2.fromOffset(20, 176),
+		Size = UDim2.new(1, -40, 0, 24),
+		TextColor3 = Color3.fromRGB(140, 255, 150),
 	}, win)
-	corner(self.playAgain, 14)
-	stroke(self.playAgain, 3)
-	create("UIPadding", {
-		PaddingTop = UDim.new(0, 10),
-		PaddingBottom = UDim.new(0, 10),
-		PaddingLeft = UDim.new(0, 10),
-		PaddingRight = UDim.new(0, 10),
-	}, self.playAgain)
+	self.winPrimary = button({
+		Name = "Primary",
+		AnchorPoint = Vector2.new(0.5, 1),
+		Position = UDim2.new(0.5, 0, 1, -84),
+		Size = UDim2.fromOffset(280, 62),
+		Text = "NEXT LEVEL ▶",
+	}, win)
+	self.winSecondary = {
+		button({
+			Name = "Secondary1",
+			AnchorPoint = Vector2.new(1, 1),
+			Position = UDim2.new(0.5, -8, 1, -20),
+			Size = UDim2.fromOffset(170, 48),
+			BackgroundColor3 = Color3.fromRGB(80, 120, 210),
+		}, win),
+		button({
+			Name = "Secondary2",
+			AnchorPoint = Vector2.new(0, 1),
+			Position = UDim2.new(0.5, 8, 1, -20),
+			Size = UDim2.fromOffset(170, 48),
+			BackgroundColor3 = Color3.fromRGB(80, 120, 210),
+		}, win),
+	}
 	self.winFrame = win
-	self.onPlayAgain = nil :: (() -> ())?
-	self.playAgain.Activated:Connect(function()
-		if self.onPlayAgain then
-			local callback = self.onPlayAgain
-			self.onPlayAgain = nil
-			callback()
+	self.winCallbacks = {} :: { [TextButton]: () -> () }
+	for _, b in { self.winPrimary, self.winSecondary[1], self.winSecondary[2] } do
+		b.Activated:Connect(function()
+			local callback = self.winCallbacks[b]
+			if callback then
+				table.clear(self.winCallbacks) -- one press only
+				callback()
+			end
+		end)
+	end
+
+	-- Level select menu
+	local menu = create("Frame", {
+		Name = "LevelSelect",
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.53),
+		Size = UDim2.fromOffset(480, 420),
+		BackgroundColor3 = Color3.fromRGB(32, 30, 58),
+		BackgroundTransparency = 0.05,
+		Visible = false,
+		ZIndex = 10,
+	}, gui)
+	corner(menu, 20)
+	stroke(menu, 4, Color3.fromRGB(120, 200, 255))
+	create("UIScale", { Name = "Scale", Scale = 1 }, menu)
+	label({
+		Text = "🗺️ CHOOSE A LEVEL",
+		Position = UDim2.fromOffset(20, 14),
+		Size = UDim2.new(1, -90, 0, 40),
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextColor3 = Color3.fromRGB(150, 220, 255),
+	}, menu)
+	local close = button({
+		Name = "Close",
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -14, 0, 14),
+		Size = UDim2.fromOffset(44, 40),
+		BackgroundColor3 = Color3.fromRGB(200, 70, 70),
+		Text = "✕",
+	}, menu)
+	self.onLevelSelectClosed = nil :: (() -> ())?
+	close.Activated:Connect(function()
+		self:hideLevelSelect()
+		if self.onLevelSelectClosed then
+			self.onLevelSelectClosed()
 		end
 	end)
+	self.levelList = create("ScrollingFrame", {
+		Name = "List",
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Position = UDim2.fromOffset(20, 66),
+		Size = UDim2.new(1, -40, 1, -86),
+		CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollBarThickness = 6,
+	}, menu)
+	create("UIListLayout", {
+		Padding = UDim.new(0, 10),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	}, self.levelList)
+	self.levelMenu = menu
 
 	return self
 end
@@ -2811,7 +4633,8 @@ end
 
 -- Shows 3, 2, 1, RUN! over `seconds`.
 -- onTick(i) is called as each number appears (used for the countdown beeps).
-function Hud:countdown(seconds: number, onTick: ((number) -> ())?)
+-- firstSub = text under the first number (defaults to "Get a head start!").
+function Hud:countdown(seconds: number, onTick: ((number) -> ())?, firstSub: string?)
 	self.countdownToken = (self.countdownToken or 0) + 1
 	local token = self.countdownToken
 	local steps = math.max(1, math.floor(seconds))
@@ -2828,7 +4651,7 @@ function Hud:countdown(seconds: number, onTick: ((number) -> ())?)
 				tostring(i),
 				Color3.fromRGB(255, 230, 120),
 				step * 0.8,
-				i == steps and "Get a head start!" or nil
+				i == steps and (firstSub or "Get a head start!") or nil
 			)
 		end)
 	end
@@ -2838,6 +4661,11 @@ function Hud:flash(color: Color3, strength: number?)
 	self.flashFrame.BackgroundColor3 = color
 	self.flashFrame.BackgroundTransparency = 1 - (strength or 0.5)
 	TweenService:Create(self.flashFrame, TweenInfo.new(0.5), { BackgroundTransparency = 1 }):Play()
+end
+
+function Hud:setLevel(index: number, name: string, emoji: string, goalIcon: string)
+	self.levelLabel.Text = string.format("%s Level %d: %s", emoji, index, name)
+	self.goalMarker.Text = goalIcon
 end
 
 function Hud:setMusicButton(on: boolean)
@@ -2858,7 +4686,14 @@ function Hud:announce(text: string)
 	):Play()
 end
 
-function Hud:showWin(info: WinInfo, onPlayAgain: () -> ())
+-- primary = the big button; secondary = up to two small buttons underneath.
+function Hud:showWin(info: WinInfo, primary: WinButton, secondary: { WinButton })
+	local icon = info.goalIcon or "🏠"
+	if info.goalName then
+		self.winTitle.Text = string.format("%s YOU REACHED %s! %s", icon, info.goalName:upper(), icon)
+	else
+		self.winTitle.Text = "🏠 YOU MADE IT HOME! 🏠"
+	end
 	self.winTime.Text = "Time: " .. Hud.formatTime(info.time)
 	if info.newBest then
 		self.winBest.Text = "⭐ NEW BEST TIME! ⭐"
@@ -2866,7 +4701,28 @@ function Hud:showWin(info: WinInfo, onPlayAgain: () -> ())
 		self.winBest.Text = "Best: " .. (info.best and Hud.formatTime(info.best) or "--")
 	end
 	self.winStats.Text = string.format("🪙 %d coins   •   💀 %d tries", info.coins, info.deaths)
-	self.onPlayAgain = onPlayAgain
+	if info.isLast then
+		self.winNote.Text = "🏆 You escaped the kaiju in every world! 🏆"
+	elseif info.unlockedNext then
+		self.winNote.Text = "🔓 Next level unlocked!"
+	else
+		self.winNote.Text = ""
+	end
+
+	table.clear(self.winCallbacks)
+	self.winPrimary.Text = primary.text
+	self.winPrimary.BackgroundColor3 = primary.color or Color3.fromRGB(90, 200, 100)
+	self.winCallbacks[self.winPrimary] = primary.callback
+	for i, b in self.winSecondary do
+		local entry = secondary[i]
+		b.Visible = entry ~= nil
+		if entry then
+			b.Text = entry.text
+			b.BackgroundColor3 = entry.color or Color3.fromRGB(80, 120, 210)
+			self.winCallbacks[b] = entry.callback
+		end
+	end
+
 	self.winFrame.Visible = true
 	local scale = self.winFrame:FindFirstChild("Scale") :: UIScale
 	scale.Scale = 0.3
@@ -2876,14 +4732,69 @@ end
 
 function Hud:hideWin()
 	self.winFrame.Visible = false
-	self.onPlayAgain = nil
+	table.clear(self.winCallbacks)
+end
+
+function Hud:isLevelSelectOpen(): boolean
+	return self.levelMenu.Visible
+end
+
+-- Shows the level menu. onPick(index) is called when an unlocked level is clicked.
+function Hud:showLevelSelect(entries: { LevelEntry }, onPick: (number) -> ())
+	for _, child in self.levelList:GetChildren() do
+		if child:IsA("GuiObject") then
+			child:Destroy()
+		end
+	end
+	for index, entry in entries do
+		local text
+		if entry.unlocked then
+			text = string.format(
+				"%s  %d. %s%s\nBest: %s",
+				entry.emoji,
+				index,
+				entry.name,
+				entry.current and "  (playing)" or "",
+				entry.best and Hud.formatTime(entry.best) or "--"
+			)
+		else
+			text = string.format("🔒  %d. %s\nBeat level %d to unlock", index, entry.name, index - 1)
+		end
+		local card = button({
+			Name = "Level" .. index,
+			LayoutOrder = index,
+			Size = UDim2.new(1, -10, 0, 72),
+			Text = text,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			BackgroundColor3 = if not entry.unlocked
+				then Color3.fromRGB(70, 70, 80)
+				elseif entry.current then Color3.fromRGB(70, 160, 220)
+				else Color3.fromRGB(90, 190, 110),
+			AutoButtonColor = entry.unlocked,
+		}, self.levelList)
+		if entry.unlocked then
+			card.Activated:Connect(function()
+				self:hideLevelSelect()
+				onPick(index)
+			end)
+		end
+	end
+	self.levelMenu.Visible = true
+	local scale = self.levelMenu:FindFirstChild("Scale") :: UIScale
+	scale.Scale = 0.5
+	TweenService:Create(scale, TweenInfo.new(0.3, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 })
+		:Play()
+end
+
+function Hud:hideLevelSelect()
+	self.levelMenu.Visible = false
 end
 
 return Hud
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="19">
+        <Item class="ModuleScript" referent="20">
           <Properties>
             <string name="Name">Kaiju</string>
             <string name="Source"><![CDATA[-- Kaiju
@@ -2981,6 +4892,12 @@ function Kaiju.new(parent: Instance, callbacks: Callbacks)
 	self.headPart = nil :: BasePart?
 	self.fireballs = {} :: { { part: BasePart, vel: Vector3, life: number } }
 	self.parent = parent
+	self.roles = {} :: { [BasePart]: string } -- which theme color each part takes
+	self.plateIdle = PLATE_IDLE
+	self.plateGlow = PLATE_GLOW
+	self.fireColor = FIRE
+	self.speedScale = 1 -- per-level multipliers (see Levels)
+	self.fireScale = 1
 
 	self.x = -100
 	self.speed = Config.KAIJU_BASE_SPEED
@@ -3019,6 +4936,15 @@ function Kaiju:_add(
 ): BasePart
 	local part = newPiece(self.model, shape, size * S, color, material)
 	part.Name = bone
+	if color == SKIN then
+		self.roles[part] = "skin"
+	elseif color == SKIN_DARK then
+		self.roles[part] = "dark"
+	elseif color == BELLY then
+		self.roles[part] = "belly"
+	elseif color == EYE then
+		self.roles[part] = "eye"
+	end
 	table.insert(self.pieces, { part = part, bone = bone, offset = CFrame.new(pos * S) * (rot or CFrame.identity) })
 	table.insert(self.partList, part)
 	return part
@@ -3159,8 +5085,25 @@ function Kaiju:_pose()
 	self.mouthPosition = (head * CFrame.new(13 * S, -0.6 * S, 0)).Position
 end
 
+-- Recolors the monster for a level. `def` is a level from Levels.list.
+function Kaiju:setTheme(def)
+	local colors = def.kaiju
+	for part, role in self.roles do
+		local color = colors[role]
+		if color then
+			part.Color = color
+		end
+	end
+	self.plateIdle = colors.plate or PLATE_IDLE
+	self.plateGlow = colors.glow or PLATE_GLOW
+	self.fireColor = colors.fire or FIRE
+	self.speedScale = def.kaijuSpeed or 1
+	self.fireScale = def.fireRate or 1
+	self:_setGlow(0)
+end
+
 function Kaiju:_setGlow(amount: number)
-	local color = PLATE_IDLE:Lerp(PLATE_GLOW, amount)
+	local color = self.plateIdle:Lerp(self.plateGlow, amount)
 	local material = amount > 0.05 and Enum.Material.Neon or Enum.Material.SmoothPlastic
 	for _, plate in self.plates do
 		plate.Color = color
@@ -3180,7 +5123,7 @@ function Kaiju:reset(mouthX: number)
 	self.state = "Sleep"
 	self.stateTime = 0
 	self.chaseTime = 0
-	self.speed = Config.KAIJU_BASE_SPEED
+	self.speed = Config.KAIJU_BASE_SPEED * self.speedScale
 	self.walkBlend = 0
 	self.lean = -0.22
 	self.headPitch = 0.12
@@ -3243,21 +5186,28 @@ function Kaiju:_spitFireball(target: Target)
 	local aim = Vector3.new(target.x + lead, target.y, Config.LANE_Z)
 	local dir = (aim - from).Unit
 
-	local ball = newPiece(self.parent, "ball", Vector3.new(3.4, 3.4, 3.4), FIRE, Enum.Material.Neon)
+	local fireColor = self.fireColor
+	local ball = newPiece(self.parent, "ball", Vector3.new(3.4, 3.4, 3.4), fireColor, Enum.Material.Neon)
 	ball.Name = "Fireball"
 	ball.CastShadow = false
 	ball.Position = from
-	local core = newPiece(ball, "ball", Vector3.new(1.8, 1.8, 1.8), Color3.fromRGB(255, 240, 160), Enum.Material.Neon)
+	local core = newPiece(
+		ball,
+		"ball",
+		Vector3.new(1.8, 1.8, 1.8),
+		fireColor:Lerp(Color3.new(1, 1, 1), 0.65),
+		Enum.Material.Neon
+	)
 	core.Position = from
 	core.Name = "Core"
 	local fire = Instance.new("Fire")
 	fire.Size = 7
 	fire.Heat = 2
-	fire.Color = FIRE
-	fire.SecondaryColor = Color3.fromRGB(255, 230, 120)
+	fire.Color = fireColor
+	fire.SecondaryColor = fireColor:Lerp(Color3.new(1, 1, 1), 0.6)
 	fire.Parent = ball
 	local light = Instance.new("PointLight")
-	light.Color = FIRE
+	light.Color = fireColor
 	light.Range = 16
 	light.Brightness = 3
 	light.Parent = ball
@@ -3316,6 +5266,7 @@ function Kaiju:update(dt: number, target: Target)
 		self.chaseTime += dt
 		local gap = target.x - self.mouthPosition.X
 		local wanted = math.min(Config.KAIJU_MAX_SPEED, Config.KAIJU_BASE_SPEED + Config.KAIJU_ACCEL * self.chaseTime)
+			* self.speedScale
 		if gap > Config.KAIJU_CATCHUP_GAP then
 			wanted = Config.KAIJU_CATCHUP_SPEED
 		end
@@ -3340,8 +5291,10 @@ function Kaiju:update(dt: number, target: Target)
 			self.fireTimer -= dt
 			if self.fireTimer <= 0 and target.alive and gap > 12 and gap < 110 then
 				self.windup = 0.001
-				self.fireTimer = Config.FIREBALL_MIN_INTERVAL
+				self.fireTimer = (
+					Config.FIREBALL_MIN_INTERVAL
 					+ math.random() * (Config.FIREBALL_MAX_INTERVAL - Config.FIREBALL_MIN_INTERVAL)
+				) * self.fireScale
 			end
 		end
 
@@ -3412,15 +5365,17 @@ return Kaiju
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="20">
+        <Item class="ModuleScript" referent="21">
           <Properties>
             <string name="Name">Obstacles</string>
             <string name="Source"><![CDATA[-- Obstacles
 -- Brings the tagged course pieces to life for this player: spinning coins, "!" blocks, springs,
--- moving and crumbling platforms, fire bars, patrolling crabs and deadly hazards.
+-- moving and crumbling platforms, fire bars, patrolling critters, lava geysers, falling icicles and
+-- deadly hazards.
 --
--- Everything here runs on the client, so each player has their own crabs to stomp and their own
+-- Everything here runs on the client, so each player has their own critters to stomp and their own
 -- platforms to crumble. Moving things are driven by the shared server clock so they stay in sync.
+-- Only things near the player are animated, so the levels you are not playing cost nothing.
 
 local CollectionService = game:GetService("CollectionService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -3431,6 +5386,16 @@ local Config = require(ReplicatedStorage:WaitForChild("KaijuDash"):WaitForChild(
 
 local USED_BLOCK = Color3.fromRGB(130, 96, 64)
 local FIRE = Color3.fromRGB(255, 120, 30)
+local FIRE_LIGHT = Color3.fromRGB(255, 200, 60)
+local LAVA = Color3.fromRGB(255, 110, 30)
+
+-- Only things this close to the player (in studs along the lane) are animated and checked
+local ACTIVE_RANGE = 260
+
+local GEYSER_WARN = 0.8 -- seconds of bubbling before a geyser erupts
+local ICICLE_TRIGGER = 6 -- an icicle lets go when the player gets this close
+local ICICLE_SHAKE = 0.35 -- seconds it wobbles before dropping
+local ICICLE_GRAVITY = 170
 
 export type Callbacks = {
 	onDeath: (reason: string) -> (),
@@ -3440,6 +5405,8 @@ export type Callbacks = {
 	onStomp: () -> (),
 	onBonk: ((block: BasePart) -> ())?,
 	onCrumble: ((platform: BasePart) -> ())?,
+	onGeyser: ((vent: BasePart) -> ())?,
+	onIcicle: ((icicle: BasePart, landed: boolean) -> ())?,
 }
 
 export type PlayerInfo = {
@@ -3464,6 +5431,7 @@ function Obstacles.new(localFolder: Instance, callbacks: Callbacks)
 	self.callbacks = callbacks
 	self.localFolder = localFolder
 	self.coins = {} :: { any }
+	self.coinByPart = {} :: { [BasePart]: any }
 	self.blocks = {} :: { any }
 	self.springs = {} :: { [BasePart]: boolean }
 	self.platforms = {} :: { any }
@@ -3472,13 +5440,15 @@ function Obstacles.new(localFolder: Instance, callbacks: Callbacks)
 	self.fallingByPart = {} :: { [BasePart]: any }
 	self.fireBars = {} :: { any }
 	self.crabs = {} :: { any }
+	self.geysers = {} :: { any }
+	self.icicles = {} :: { any }
 	self.touchables = {} :: { BasePart }
 	self.overlapParams = OverlapParams.new()
 	self.overlapParams.FilterType = Enum.RaycastFilterType.Include
 	self.rayParams = RaycastParams.new()
 	self.rayParams.FilterType = Enum.RaycastFilterType.Exclude
 	self.springCooldown = 0
-	self.hazardCooldown = 0
+	self.focusX = 0
 
 	local function addTouchable(part: BasePart)
 		table.insert(self.touchables, part)
@@ -3487,13 +5457,16 @@ function Obstacles.new(localFolder: Instance, callbacks: Callbacks)
 
 	watchTag("Coin", function(inst)
 		local part = inst :: BasePart
-		table.insert(self.coins, {
+		local coin = {
 			part = part,
 			id = part:GetAttribute("CoinId"),
 			position = part.Position,
+			x = part.Position.X,
 			collected = false,
 			phase = part.Position.X * 0.15,
-		})
+		}
+		table.insert(self.coins, coin)
+		self.coinByPart[part] = coin
 		addTouchable(part)
 	end)
 
@@ -3532,7 +5505,14 @@ function Obstacles.new(localFolder: Instance, callbacks: Callbacks)
 
 	watchTag("FallingPlatform", function(inst)
 		local part = inst :: BasePart
-		local info = { part = part, origin = part.CFrame, state = "Idle", timer = 0, fallSpeed = 0 }
+		local info = {
+			part = part,
+			origin = part.CFrame,
+			transparency = part.Transparency,
+			state = "Idle",
+			timer = 0,
+			fallSpeed = 0,
+		}
 		table.insert(self.falling, info)
 		self.fallingByPart[part] = info
 	end)
@@ -3540,6 +5520,8 @@ function Obstacles.new(localFolder: Instance, callbacks: Callbacks)
 	watchTag("FireBar", function(inst)
 		local block = inst :: BasePart
 		local count = block:GetAttribute("Balls") or 5
+		local color1 = block:GetAttribute("Color1") or FIRE_LIGHT
+		local color2 = block:GetAttribute("Color2") or FIRE
 		local balls = {}
 		for i = 1, count do
 			local ball = Instance.new("Part")
@@ -3552,11 +5534,11 @@ function Obstacles.new(localFolder: Instance, callbacks: Callbacks)
 			ball.CanTouch = false
 			ball.CastShadow = false
 			ball.Material = Enum.Material.Neon
-			ball.Color = i % 2 == 0 and FIRE or Color3.fromRGB(255, 200, 60)
+			ball.Color = i % 2 == 0 and color2 or color1
 			ball.Parent = localFolder
 			if i == count then
 				local light = Instance.new("PointLight")
-				light.Color = FIRE
+				light.Color = color2
 				light.Range = 10
 				light.Parent = ball
 			end
@@ -3569,6 +5551,7 @@ function Obstacles.new(localFolder: Instance, callbacks: Callbacks)
 			start = block:GetAttribute("StartAngle") or 0,
 			spacing = 1.7,
 			cframes = table.create(count, CFrame.identity),
+			message = block:GetAttribute("DeathMessage") or "Burned by a fire bar!",
 		})
 	end)
 
@@ -3580,9 +5563,12 @@ function Obstacles.new(localFolder: Instance, callbacks: Callbacks)
 				table.insert(parts, d)
 			end
 		end
+		local body = model.PrimaryPart or parts[1]
 		table.insert(self.crabs, {
 			model = model,
 			parts = parts,
+			color = body and body.Color or Color3.fromRGB(232, 78, 52),
+			message = model:GetAttribute("DeathMessage") or "A crab pinched you!",
 			minX = model:GetAttribute("MinX"),
 			maxX = model:GetAttribute("MaxX"),
 			speed = model:GetAttribute("Speed") or 7,
@@ -3591,6 +5577,68 @@ function Obstacles.new(localFolder: Instance, callbacks: Callbacks)
 			halfH = model:GetAttribute("HalfHeight") or 1.2,
 			alive = true,
 			x = model:GetAttribute("MinX"),
+		})
+	end)
+
+	watchTag("Geyser", function(inst)
+		local vent = inst :: BasePart
+		local baseY = vent.Position.Y + vent.Size.Y / 2
+		-- The lava column only exists on this client and is resized every frame
+		local column = Instance.new("Part")
+		column.Name = "GeyserColumn"
+		column.Shape = Enum.PartType.Cylinder
+		column.Size = Vector3.new(0.2, 2.8, 2.8)
+		column.CFrame = CFrame.new(vent.Position.X, baseY, vent.Position.Z) * CFrame.Angles(0, 0, math.rad(90))
+		column.Anchored = true
+		column.CanCollide = false
+		column.CanQuery = false
+		column.CanTouch = false
+		column.CastShadow = false
+		column.Material = Enum.Material.Neon
+		column.Color = LAVA
+		column.Transparency = 1
+		column.Parent = localFolder
+		local sparks = Instance.new("ParticleEmitter")
+		sparks.Color = ColorSequence.new(Color3.fromRGB(255, 220, 90), Color3.fromRGB(255, 80, 20))
+		sparks.LightEmission = 1
+		sparks.Size = NumberSequence.new(0.6, 0)
+		sparks.Speed = NumberRange.new(8, 16)
+		sparks.Lifetime = NumberRange.new(0.4, 0.9)
+		sparks.SpreadAngle = Vector2.new(25, 25)
+		sparks.Acceleration = Vector3.new(0, -40, 0)
+		sparks.EmissionDirection = Enum.NormalId.Right -- the column's +X axis points up
+		sparks.Rate = 0
+		sparks.Parent = column
+		table.insert(self.geysers, {
+			vent = vent,
+			x = vent.Position.X,
+			z = vent.Position.Z,
+			baseY = baseY,
+			period = vent:GetAttribute("Period") or 3,
+			active = vent:GetAttribute("Active") or 1.2,
+			phase = vent:GetAttribute("Phase") or 0,
+			height = vent:GetAttribute("Height") or 16,
+			message = vent:GetAttribute("DeathMessage") or "A lava geyser got you!",
+			column = column,
+			sparks = sparks,
+			top = baseY, -- current top of the lava, for the hit test
+			erupting = false,
+			visible = false,
+		})
+	end)
+
+	watchTag("Icicle", function(inst)
+		local part = inst :: BasePart
+		table.insert(self.icicles, {
+			part = part,
+			origin = part.CFrame,
+			transparency = part.Transparency,
+			x = part.Position.X,
+			state = "Idle",
+			timer = 0,
+			speed = 0,
+			floorY = -20,
+			message = part:GetAttribute("DeathMessage") or "An icicle fell on you!",
 		})
 	end)
 
@@ -3618,8 +5666,15 @@ function Obstacles:resetLife()
 		info.timer = 0
 		info.fallSpeed = 0
 		info.part.CFrame = info.origin
-		info.part.Transparency = 0
+		info.part.Transparency = info.transparency
 		info.part.CanCollide = true
+	end
+	for _, icicle in self.icicles do
+		icicle.state = "Idle"
+		icicle.timer = 0
+		icicle.speed = 0
+		icicle.part.CFrame = icicle.origin
+		icicle.part.Transparency = icicle.transparency
 	end
 end
 
@@ -3641,32 +5696,43 @@ function Obstacles:resetRun()
 	end
 end
 
-function Obstacles:markCheckpoint(index: number)
-	local level = Workspace:FindFirstChild("KaijuDashLevel")
-	local flag = level and level:FindFirstChild("Checkpoints") and level.Checkpoints:FindFirstChild("Flag" .. index)
+local function checkpointFolder(levelIndex: number): Instance?
+	local levels = Workspace:FindFirstChild("KaijuDashLevels")
+	local level = levels and levels:FindFirstChild("Level" .. levelIndex)
+	return level and level:FindFirstChild("Checkpoints")
+end
+
+function Obstacles:markCheckpoint(levelIndex: number, index: number)
+	local folder = checkpointFolder(levelIndex)
+	if not folder then
+		return
+	end
+	local flag = folder:FindFirstChild("Flag" .. index)
 	if flag and flag:IsA("BasePart") then
 		flag.Color = Color3.fromRGB(80, 220, 100)
 	end
-	local spawn = level
-		and level:FindFirstChild("Checkpoints")
-		and level.Checkpoints:FindFirstChild("Checkpoint" .. index)
+	local spawn = folder:FindFirstChild("Checkpoint" .. index)
 	if spawn and spawn:IsA("BasePart") then
 		spawn.Color = Color3.fromRGB(80, 200, 255)
 	end
 end
 
 function Obstacles:resetCheckpointColors()
-	local level = Workspace:FindFirstChild("KaijuDashLevel")
-	local folder = level and level:FindFirstChild("Checkpoints")
-	if not folder then
+	local levels = Workspace:FindFirstChild("KaijuDashLevels")
+	if not levels then
 		return
 	end
-	for _, child in folder:GetChildren() do
-		if child:IsA("BasePart") then
-			if child.Name:match("^Flag") then
-				child.Color = Color3.fromRGB(220, 60, 60)
-			elseif child.Name:match("^Checkpoint%d") and child.Name ~= "Checkpoint1" then
-				child.Color = Color3.fromRGB(200, 200, 200)
+	for _, level in levels:GetChildren() do
+		local folder = level:FindFirstChild("Checkpoints")
+		if folder then
+			for _, child in folder:GetChildren() do
+				if child:IsA("BasePart") then
+					if child.Name:match("^Flag") then
+						child.Color = Color3.fromRGB(220, 60, 60)
+					elseif child.Name:match("^Checkpoint%d") and child.Name ~= "Checkpoint1" then
+						child.Color = Color3.fromRGB(200, 200, 200)
+					end
+				end
 			end
 		end
 	end
@@ -3726,12 +5792,20 @@ end
 -- Per-frame update
 --------------------------------------------------------------------------------
 
--- Animates everything that moves. Runs before physics every frame.
-function Obstacles:animate(dt: number, serverTime: number, info: PlayerInfo?)
+function Obstacles:_near(x: number): boolean
+	return math.abs(x - self.focusX) < ACTIVE_RANGE
+end
+
+-- Animates everything that moves near focusX (normally the player). Runs before physics every frame.
+function Obstacles:animate(dt: number, serverTime: number, info: PlayerInfo?, focusX: number?)
+	if focusX then
+		self.focusX = focusX
+	end
+
 	-- Spinning coins
 	local coinParts, coinCFrames = {}, {}
 	for _, coin in self.coins do
-		if not coin.collected then
+		if not coin.collected and self:_near(coin.x) then
 			table.insert(coinParts, coin.part)
 			table.insert(
 				coinCFrames,
@@ -3747,6 +5821,10 @@ function Obstacles:animate(dt: number, serverTime: number, info: PlayerInfo?)
 
 	-- Moving platforms
 	for _, p in self.platforms do
+		if not self:_near(p.origin.X) then
+			p.delta = Vector3.zero
+			continue
+		end
 		local w = 2 * math.pi / p.period
 		local offset = math.sin(serverTime * w + p.phase) * p.distance
 		local newPos = p.origin + p.axis * offset
@@ -3756,6 +5834,10 @@ function Obstacles:animate(dt: number, serverTime: number, info: PlayerInfo?)
 
 	-- Fire bars
 	for _, bar in self.fireBars do
+		if not self:_near(bar.block.Position.X) then
+			bar.dir = nil
+			continue
+		end
 		local angle = bar.start + serverTime * bar.speed
 		local dir = Vector3.new(math.cos(angle), math.sin(angle), 0)
 		local pivot = bar.block.Position
@@ -3766,8 +5848,11 @@ function Obstacles:animate(dt: number, serverTime: number, info: PlayerInfo?)
 		Workspace:BulkMoveTo(bar.balls, bar.cframes, Enum.BulkMoveMode.FireCFrameChanged)
 	end
 
-	-- Crabs scuttle back and forth
+	-- Critters scuttle back and forth
 	for _, crab in self.crabs do
+		if not self:_near(crab.minX) then
+			continue
+		end
 		local range = math.max(0.1, crab.maxX - crab.minX)
 		local travel = (serverTime * crab.speed) % (2 * range)
 		crab.x = crab.minX + (travel <= range and travel or 2 * range - travel)
@@ -3795,9 +5880,75 @@ function Obstacles:animate(dt: number, serverTime: number, info: PlayerInfo?)
 			f.timer += dt
 			f.fallSpeed += 80 * dt
 			f.part.CFrame = f.part.CFrame - Vector3.new(0, f.fallSpeed * dt, 0)
-			f.part.Transparency = math.min(1, f.timer / 1.2)
+			f.part.Transparency = math.min(1, f.transparency + f.timer / 1.2)
 			if f.timer > 1.2 then
 				f.state = "Gone"
+			end
+		end
+	end
+
+	-- Lava geysers: bubble, erupt, sink back down
+	for _, g in self.geysers do
+		if not self:_near(g.x) then
+			if g.visible then
+				g.visible = false
+				g.erupting = false
+				g.top = g.baseY
+				g.column.Transparency = 1
+				g.sparks.Rate = 0
+			end
+			continue
+		end
+		local t = (serverTime + g.phase) % g.period
+		local erupting = t < g.active
+		local h = 0
+		if erupting then
+			-- shoot up fast, hold, then drop back in the last 0.2s
+			local rise = math.clamp(t / 0.15, 0, 1)
+			local fall = math.clamp((g.active - t) / 0.2, 0, 1)
+			h = g.height * math.min(rise, fall) + math.sin(serverTime * 30) * 0.3
+		elseif t > g.period - GEYSER_WARN then
+			h = 0.6 + math.abs(math.sin(serverTime * 18)) * 0.8 -- warning bubbles
+		end
+		if erupting and not g.erupting and self.callbacks.onGeyser then
+			self.callbacks.onGeyser(g.vent)
+		end
+		g.erupting = erupting
+		g.top = g.baseY + math.max(h, 0)
+		if h > 0.05 then
+			local width = erupting and 2.8 or 2.2
+			g.column.Size = Vector3.new(h, width, width)
+			g.column.CFrame = CFrame.new(g.x, g.baseY + h / 2, g.z) * CFrame.Angles(0, 0, math.rad(90))
+			g.column.Transparency = erupting and 0.05 or 0.25
+			g.visible = true
+		else
+			g.column.Transparency = 1
+		end
+		g.sparks.Rate = erupting and 45 or 0
+	end
+
+	-- Icicles: shake, then drop and shatter
+	for _, icicle in self.icicles do
+		if icicle.state == "Shaking" then
+			icicle.timer += dt
+			icicle.part.CFrame = icicle.origin + Vector3.new((math.random() - 0.5) * 0.25, 0, 0)
+			if icicle.timer >= ICICLE_SHAKE then
+				icicle.state = "Falling"
+				icicle.part.CFrame = icicle.origin
+				icicle.speed = 0
+			end
+		elseif icicle.state == "Falling" then
+			icicle.speed += ICICLE_GRAVITY * dt
+			local nextCFrame = icicle.part.CFrame - Vector3.new(0, icicle.speed * dt, 0)
+			if nextCFrame.Position.Y - icicle.part.Size.Y / 2 <= icicle.floorY then
+				icicle.state = "Gone"
+				icicle.part.Transparency = 1
+				self:_poof(Vector3.new(icicle.x, icicle.floorY + 0.5, icicle.origin.Position.Z), icicle.part.Color)
+				if self.callbacks.onIcicle then
+					self.callbacks.onIcicle(icicle.part, true)
+				end
+			else
+				icicle.part.CFrame = nextCFrame
 			end
 		end
 	end
@@ -3825,6 +5976,13 @@ function Obstacles:_floorPart(info: PlayerInfo): BasePart?
 	return nil
 end
 
+-- The y of the first solid thing below a point (where an icicle smashes)
+function Obstacles:_groundBelow(from: Vector3, character: Model): number
+	self.rayParams.FilterDescendantsInstances = { character, self.localFolder }
+	local result = Workspace:Raycast(from, Vector3.new(0, -200, 0), self.rayParams)
+	return result and result.Position.Y or -20
+end
+
 -- Checks what the player is touching. Runs every frame while they are alive.
 function Obstacles:checkPlayer(dt: number, info: PlayerInfo)
 	local root = info.root
@@ -3841,14 +5999,13 @@ function Obstacles:checkPlayer(dt: number, info: PlayerInfo)
 		self.overlapParams
 	)
 	for _, part in touching do
-		if CollectionService:HasTag(part, "Coin") then
-			for _, coin in self.coins do
-				if coin.part == part and not coin.collected then
-					coin.collected = true
-					part.Transparency = 1
-					self:_poof(coin.position, Color3.fromRGB(255, 220, 60))
-					self.callbacks.onCoin("Coin", coin.id)
-				end
+		local coin = self.coinByPart[part]
+		if coin then
+			if not coin.collected then
+				coin.collected = true
+				part.Transparency = 1
+				self:_poof(coin.position, Color3.fromRGB(255, 220, 60))
+				self.callbacks.onCoin("Coin", coin.id)
 			end
 		elseif CollectionService:HasTag(part, "Hazard") then
 			self.callbacks.onDeath(part:GetAttribute("DeathMessage") or "Ouch!")
@@ -3873,10 +6030,10 @@ function Obstacles:checkPlayer(dt: number, info: PlayerInfo)
 		local f = self.fallingByPart[floor]
 		if f and f.state == "Idle" then
 			f.state = "Shaking"
+			f.timer = 0
 			if self.callbacks.onCrumble then
 				self.callbacks.onCrumble(floor)
 			end
-			f.timer = 0
 		end
 	end
 
@@ -3905,7 +6062,7 @@ function Obstacles:checkPlayer(dt: number, info: PlayerInfo)
 					local along = math.clamp(rel:Dot(bar.dir), bar.spacing * 0.5, length + 0.5)
 					local closest = bar.dir * along
 					if (rel - closest).Magnitude < 1.8 then
-						self.callbacks.onDeath("Burned by a fire bar!")
+						self.callbacks.onDeath(bar.message)
 						return
 					end
 				end
@@ -3913,7 +6070,7 @@ function Obstacles:checkPlayer(dt: number, info: PlayerInfo)
 		end
 	end
 
-	-- Crabs: stomp from above, or get pinched
+	-- Critters: stomp from above, or get pinched
 	for _, crab in self.crabs do
 		if crab.alive and math.abs(pos.X - crab.x) < crab.halfW + 1.1 then
 			local top = crab.baseY + crab.halfH
@@ -3921,14 +6078,46 @@ function Obstacles:checkPlayer(dt: number, info: PlayerInfo)
 			if feetY < top + 0.4 and headY > bottom then
 				if vel.Y < -1 and feetY > crab.baseY - 0.3 then
 					crab.alive = false
-					self:_poof(Vector3.new(crab.x, crab.baseY, 0), Color3.fromRGB(232, 78, 52))
+					self:_poof(Vector3.new(crab.x, crab.baseY, 0), crab.color)
 					setCrabVisible(crab, false)
 					root.AssemblyLinearVelocity = Vector3.new(vel.X, Config.STOMP_BOUNCE, 0)
 					self.callbacks.onStomp()
 				else
-					self.callbacks.onDeath("A crab pinched you!")
+					self.callbacks.onDeath(crab.message)
 					return
 				end
+			end
+		end
+	end
+
+	-- Lava geysers
+	for _, g in self.geysers do
+		if g.erupting and math.abs(pos.X - g.x) < 2.3 and feetY < g.top - 0.3 and headY > g.baseY then
+			self.callbacks.onDeath(g.message)
+			return
+		end
+	end
+
+	-- Icicles: let go when the player comes near, hurt if they land on a head
+	for _, icicle in self.icicles do
+		if icicle.state == "Idle" then
+			if pos.X > icicle.x - ICICLE_TRIGGER and pos.X < icicle.x + 2 then
+				icicle.state = "Shaking"
+				icicle.timer = 0
+				icicle.floorY = self:_groundBelow(icicle.origin.Position, info.character)
+				if self.callbacks.onIcicle then
+					self.callbacks.onIcicle(icicle.part, false)
+				end
+			end
+		elseif icicle.state == "Falling" then
+			local ip = icicle.part.Position
+			local halfY = icicle.part.Size.Y / 2
+			if math.abs(pos.X - ip.X) < 1.5 and ip.Y - halfY < headY and ip.Y + halfY > feetY then
+				icicle.state = "Gone"
+				icicle.part.Transparency = 1
+				self:_poof(ip, icicle.part.Color)
+				self.callbacks.onDeath(icicle.message)
+				return
 			end
 		end
 	end
@@ -3970,7 +6159,7 @@ return Obstacles
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="21">
+  <Item class="Workspace" referent="22">
     <Properties>
       <string name="Name">Workspace</string>
       <float name="Gravity">160</float>

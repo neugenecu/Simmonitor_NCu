@@ -1,11 +1,10 @@
 -- GameServer
--- Builds the level, spawns players at their checkpoint, counts coins, and decides who made it home.
--- The kaiju itself runs on each player's own client (every player gets a personal kaiju chasing them),
--- which keeps the chase smooth even with lag.
+-- Builds every level, spawns players at their checkpoint, counts coins, unlocks the next level when
+-- a player reaches the goal, and saves progress. The kaiju itself runs on each player's own client
+-- (every player gets a personal kaiju chasing them), which keeps the chase smooth even with lag.
 
 local CollectionService = game:GetService("CollectionService")
 local DataStoreService = game:GetService("DataStoreService")
-local Lighting = game:GetService("Lighting")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
@@ -15,6 +14,7 @@ Players.CharacterAutoLoads = false
 
 local Shared = ReplicatedStorage:WaitForChild("KaijuDash")
 local Config = require(Shared:WaitForChild("Config"))
+local Levels = require(Shared:WaitForChild("Levels"))
 local LevelBuilder = require(script.Parent:WaitForChild("LevelBuilder"))
 
 --------------------------------------------------------------------------------
@@ -31,30 +31,11 @@ for _, name in { "Baseplate", "SpawnLocation" } do
 	end
 end
 
-Lighting.ClockTime = 15.2
-Lighting.Brightness = 2.4
-Lighting.Ambient = Color3.fromRGB(95, 95, 110)
-Lighting.OutdoorAmbient = Color3.fromRGB(150, 150, 165)
-Lighting.GlobalShadows = true
-if not Lighting:FindFirstChildOfClass("Atmosphere") then
-	local atmosphere = Instance.new("Atmosphere")
-	atmosphere.Density = 0.2
-	atmosphere.Offset = 0.05
-	atmosphere.Color = Color3.fromRGB(205, 220, 240)
-	atmosphere.Decay = Color3.fromRGB(130, 150, 180)
-	atmosphere.Glare = 0.15
-	atmosphere.Haze = 1
-	atmosphere.Parent = Lighting
-end
-if not Lighting:FindFirstChild("KaijuDashColor") then
-	local cc = Instance.new("ColorCorrectionEffect")
-	cc.Name = "KaijuDashColor"
-	cc.Saturation = 0.18
-	cc.Contrast = 0.06
-	cc.Parent = Lighting
-end
+-- Default look (each client switches the lighting to match the level its player is on)
+Levels.applyLighting(Levels.list[1])
 
-local level = LevelBuilder.build()
+local levels = LevelBuilder.build()
+local LEVEL_COUNT = #levels
 
 --------------------------------------------------------------------------------
 -- Remotes
@@ -68,10 +49,11 @@ local function newRemote(name: string): RemoteEvent
 	r.Parent = remotes
 	return r
 end
-local RunEvent = newRemote("RunEvent") -- server -> client: "Checkpoint", "Win", "RunReset", "Announce"
+-- server -> client: "Checkpoint", "Win", "RunReset", "Announce", "Progress"
+local RunEvent = newRemote("RunEvent")
 local RequestDeath = newRemote("RequestDeath") -- client -> server: caught by the kaiju, spikes, lava...
 local Collected = newRemote("Collected") -- client -> server: ("Coin" | "Block", id)
-local RequestRestart = newRemote("RequestRestart") -- client -> server: start a fresh run
+local RequestRestart = newRemote("RequestRestart") -- client -> server: (levelIndex?) start a fresh run
 remotes.Parent = ReplicatedStorage
 
 --------------------------------------------------------------------------------
@@ -93,6 +75,9 @@ end
 --------------------------------------------------------------------------------
 
 type RunState = {
+	level: number,
+	unlocked: number,
+	bests: { [number]: number },
 	checkpoint: number,
 	runStart: number,
 	coins: { [number]: boolean },
@@ -100,18 +85,17 @@ type RunState = {
 	runCoins: number,
 	deaths: number,
 	won: boolean,
-	bestTime: number?,
 }
 
 local states: { [Player]: RunState } = {}
 
-local bestStore: OrderedDataStore? = nil
+local progressStore: DataStore? = nil
 if Config.USE_DATASTORE then
 	local ok, store = pcall(function()
-		return DataStoreService:GetOrderedDataStore(Config.DATASTORE_NAME)
+		return DataStoreService:GetDataStore(Config.DATASTORE_NAME)
 	end)
 	if ok then
-		bestStore = store
+		progressStore = store
 	end
 end
 
@@ -125,11 +109,100 @@ local function getStat(player: Player, name: string): ValueBase?
 	return stats and stats:FindFirstChild(name) :: ValueBase?
 end
 
-local function setBestDisplay(player: Player, best: number?)
-	local stat = getStat(player, "Best") :: StringValue?
-	if stat then
-		stat.Value = best and formatTime(best) or "--"
+-- Tells the client which levels are open and its best times (for the level menu)
+local function sendProgress(player: Player)
+	local state = states[player]
+	if not state then
+		return
 	end
+	local bests = {}
+	for i = 1, LEVEL_COUNT do
+		bests[i] = state.bests[i] or false -- false keeps the array without holes over the network
+	end
+	player:SetAttribute("Unlocked", state.unlocked)
+	local stat = getStat(player, "Level") :: IntValue?
+	if stat then
+		stat.Value = state.unlocked
+	end
+	RunEvent:FireClient(player, "Progress", { unlocked = state.unlocked, bests = bests, count = LEVEL_COUNT })
+end
+
+local function loadProgress(player: Player)
+	local store = progressStore
+	if not store then
+		return
+	end
+	local ok, data = pcall(function()
+		return (store :: DataStore):GetAsync("u" .. player.UserId)
+	end)
+	local state = states[player]
+	if not state or not player.Parent then
+		return
+	end
+	if not ok then
+		warn("[KaijuDash] Could not load progress (publish the game and enable Studio API access to save):", data)
+		return
+	end
+	if typeof(data) ~= "table" then
+		return
+	end
+	if typeof(data.unlocked) == "number" then
+		state.unlocked = math.clamp(math.max(state.unlocked, math.floor(data.unlocked)), 1, LEVEL_COUNT)
+	end
+	if typeof(data.bests) == "table" then
+		for key, ms in data.bests do
+			local index = tonumber(key)
+			if index and typeof(ms) == "number" and index >= 1 and index <= LEVEL_COUNT then
+				local seconds = ms / 1000
+				if not state.bests[index] or seconds < state.bests[index] then
+					state.bests[index] = seconds
+				end
+			end
+		end
+	end
+	sendProgress(player)
+end
+
+local function saveProgress(player: Player)
+	local store = progressStore
+	local state = states[player]
+	if not store or not state then
+		return
+	end
+	local unlocked = state.unlocked
+	local bests = {}
+	for index, seconds in state.bests do
+		bests[tostring(index)] = math.floor(seconds * 1000)
+	end
+	task.spawn(function()
+		local ok, err = pcall(function()
+			(store :: DataStore):UpdateAsync("u" .. player.UserId, function(old)
+				local merged = { unlocked = unlocked, bests = {} }
+				if typeof(old) == "table" then
+					if typeof(old.unlocked) == "number" then
+						merged.unlocked = math.max(merged.unlocked, old.unlocked)
+					end
+					if typeof(old.bests) == "table" then
+						for key, ms in old.bests do
+							if typeof(ms) == "number" then
+								merged.bests[key] = ms
+							end
+						end
+					end
+				end
+				for key, ms in bests do
+					local previous = merged.bests[key]
+					if not previous or ms < previous then
+						merged.bests[key] = ms
+					end
+				end
+				return merged
+			end)
+		end)
+		if not ok then
+			warn("[KaijuDash] Could not save progress (publish the game and enable Studio API access to save):", err)
+		end
+	end)
 end
 
 local function spawnPlayer(player: Player)
@@ -137,8 +210,10 @@ local function spawnPlayer(player: Player)
 	if not state or not player.Parent then
 		return
 	end
+	local level = levels[state.level]
 	local spawn = level.checkpoints[state.checkpoint] or level.checkpoints[1]
 	player.RespawnLocation = spawn
+	player:SetAttribute("Level", state.level)
 	player:SetAttribute("Checkpoint", state.checkpoint)
 	player:SetAttribute("CheckpointX", spawn.Position.X)
 	player:LoadCharacter()
@@ -163,10 +238,13 @@ local function onCharacterAdded(player: Player, character: Model)
 	end)
 end
 
-local function startRun(player: Player)
+local function startRun(player: Player, levelIndex: number?)
 	local state = states[player]
 	if not state then
 		return
+	end
+	if levelIndex then
+		state.level = math.clamp(levelIndex, 1, state.unlocked)
 	end
 	state.checkpoint = 1
 	state.runStart = Workspace:GetServerTimeNow()
@@ -175,46 +253,11 @@ local function startRun(player: Player)
 	state.runCoins = 0
 	state.deaths = 0
 	state.won = false
+	player:SetAttribute("Level", state.level)
 	player:SetAttribute("RunStart", state.runStart)
 	player:SetAttribute("Won", false)
-	RunEvent:FireClient(player, "RunReset")
+	RunEvent:FireClient(player, "RunReset", { level = state.level })
 	spawnPlayer(player)
-end
-
-local function loadBest(player: Player)
-	if not bestStore then
-		return
-	end
-	local store = bestStore :: OrderedDataStore
-	local ok, value = pcall(function()
-		return store:GetAsync(tostring(player.UserId))
-	end)
-	local state = states[player]
-	if ok and typeof(value) == "number" and state then
-		state.bestTime = value / 1000
-		setBestDisplay(player, state.bestTime)
-	end
-end
-
-local function saveBest(player: Player, seconds: number)
-	if not bestStore then
-		return
-	end
-	local store = bestStore :: OrderedDataStore
-	local ms = math.floor(seconds * 1000)
-	task.spawn(function()
-		local ok, err = pcall(function()
-			store:UpdateAsync(tostring(player.UserId), function(old)
-				if typeof(old) == "number" and old <= ms then
-					return nil
-				end
-				return ms
-			end)
-		end)
-		if not ok then
-			warn("[KaijuDash] Could not save best time (publish the game and enable Studio API access to save):", err)
-		end
-	end)
 end
 
 local function onPlayerAdded(player: Player)
@@ -222,6 +265,9 @@ local function onPlayerAdded(player: Player)
 		return
 	end
 	states[player] = {
+		level = 1,
+		unlocked = if Config.UNLOCK_ALL_LEVELS then LEVEL_COUNT else 1,
+		bests = {},
 		checkpoint = 1,
 		runStart = Workspace:GetServerTimeNow(),
 		coins = {},
@@ -229,21 +275,20 @@ local function onPlayerAdded(player: Player)
 		runCoins = 0,
 		deaths = 0,
 		won = false,
-		bestTime = nil,
 	}
 
 	local stats = Instance.new("Folder")
 	stats.Name = "leaderstats"
+	local level = Instance.new("IntValue")
+	level.Name = "Level"
+	level.Value = 1
+	level.Parent = stats
 	local wins = Instance.new("IntValue")
 	wins.Name = "Wins"
 	wins.Parent = stats
 	local coins = Instance.new("IntValue")
 	coins.Name = "Coins"
 	coins.Parent = stats
-	local best = Instance.new("StringValue")
-	best.Name = "Best"
-	best.Value = "--"
-	best.Parent = stats
 	stats.Parent = player
 	player.DevEnableMouseLock = false -- shift-lock would spin the character away from the side view
 
@@ -251,20 +296,18 @@ local function onPlayerAdded(player: Player)
 		onCharacterAdded(player, character)
 	end)
 
-	task.spawn(loadBest, player)
-	startRun(player)
+	startRun(player, 1)
+	sendProgress(player)
+	task.spawn(loadProgress, player)
 end
 
 Players.PlayerAdded:Connect(onPlayerAdded)
 for _, player in Players:GetPlayers() do
 	task.spawn(onPlayerAdded, player)
 end
-Players.PlayerRemoving:Connect(function(player)
-	states[player] = nil
-end)
 
 --------------------------------------------------------------------------------
--- Touch triggers: checkpoints and the front door of home
+-- Touch triggers: checkpoints and each level's goal
 --------------------------------------------------------------------------------
 
 local function playerFromHit(hit: BasePart): (Player?, Humanoid?)
@@ -282,14 +325,18 @@ end
 
 for _, trigger in CollectionService:GetTagged("CheckpointTrigger") do
 	local index = trigger:GetAttribute("Index") :: number
+	local levelIndex = trigger:GetAttribute("Level") :: number
 	trigger.Touched:Connect(function(hit)
 		local player = playerFromHit(hit)
 		local state = player and states[player]
-		if not player or not state or state.won or index <= state.checkpoint then
+		if not player or not state or state.won or state.level ~= levelIndex or index <= state.checkpoint then
+			return
+		end
+		local spawn = levels[levelIndex].checkpoints[index]
+		if not spawn then
 			return
 		end
 		state.checkpoint = index
-		local spawn = level.checkpoints[index]
 		player.RespawnLocation = spawn
 		player:SetAttribute("Checkpoint", index)
 		player:SetAttribute("CheckpointX", spawn.Position.X)
@@ -297,30 +344,44 @@ for _, trigger in CollectionService:GetTagged("CheckpointTrigger") do
 	end)
 end
 
-level.goal.Touched:Connect(function(hit)
-	local player = playerFromHit(hit)
-	local state = player and states[player]
-	if not player or not state or state.won then
+local function onGoal(player: Player, levelIndex: number)
+	local state = states[player]
+	if not state or state.won or state.level ~= levelIndex then
 		return
 	end
 	state.won = true
 	player:SetAttribute("Won", true)
 	local elapsed = Workspace:GetServerTimeNow() - state.runStart
+	local def = levels[levelIndex].def
 
 	local wins = getStat(player, "Wins") :: IntValue?
 	if wins then
 		wins.Value += 1
 	end
-	local isNewBest = state.bestTime == nil or elapsed < (state.bestTime :: number)
+	local previousBest = state.bests[levelIndex]
+	local isNewBest = previousBest == nil or elapsed < previousBest
 	if isNewBest then
-		state.bestTime = elapsed
-		setBestDisplay(player, elapsed)
-		saveBest(player, elapsed)
+		state.bests[levelIndex] = elapsed
 	end
+	local isLast = levelIndex >= LEVEL_COUNT
+	local newlyUnlocked = false
+	if not isLast and state.unlocked < levelIndex + 1 then
+		state.unlocked = levelIndex + 1
+		newlyUnlocked = true
+	end
+	if isNewBest or newlyUnlocked then
+		saveProgress(player)
+	end
+	sendProgress(player)
 
 	RunEvent:FireClient(player, "Win", {
+		level = levelIndex,
+		levelName = def.name,
+		goalName = def.goalName,
+		isLast = isLast,
+		unlockedNext = newlyUnlocked,
 		time = elapsed,
-		best = state.bestTime,
+		best = state.bests[levelIndex],
 		newBest = isNewBest,
 		coins = state.runCoins,
 		deaths = state.deaths,
@@ -330,11 +391,27 @@ level.goal.Touched:Connect(function(hit)
 			RunEvent:FireClient(
 				other,
 				"Announce",
-				string.format("%s made it home in %s!", player.DisplayName, formatTime(elapsed))
+				string.format(
+					"%s reached %s (level %d) in %s!",
+					player.DisplayName,
+					def.goalName,
+					levelIndex,
+					formatTime(elapsed)
+				)
 			)
 		end
 	end
-end)
+end
+
+for _, level in levels do
+	local levelIndex = level.index
+	level.goal.Touched:Connect(function(hit)
+		local player = playerFromHit(hit)
+		if player then
+			onGoal(player, levelIndex)
+		end
+	end)
+end
 
 --------------------------------------------------------------------------------
 -- Client requests
@@ -389,14 +466,27 @@ Collected.OnServerEvent:Connect(function(player, kind, id)
 end)
 
 local lastRestart: { [Player]: number } = {}
-RequestRestart.OnServerEvent:Connect(function(player)
+RequestRestart.OnServerEvent:Connect(function(player, levelIndex)
 	local now = os.clock()
-	if lastRestart[player] and now - lastRestart[player] < 1.5 then
+	if lastRestart[player] and now - lastRestart[player] < 1 then
 		return
 	end
 	lastRestart[player] = now
-	startRun(player)
+	local state = states[player]
+	if not state then
+		return
+	end
+	local target: number? = nil
+	if typeof(levelIndex) == "number" and levelIndex == levelIndex then -- (rejects NaN)
+		target = math.floor(levelIndex)
+		if target < 1 or target > state.unlocked then
+			return
+		end
+	end
+	startRun(player, target)
 end)
+
 Players.PlayerRemoving:Connect(function(player)
+	states[player] = nil
 	lastRestart[player] = nil
 end)

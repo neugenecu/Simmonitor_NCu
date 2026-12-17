@@ -82,6 +82,31 @@ Config.AUDIO = {
 		max = 600,
 		volume = 0.45,
 	},
+	-- One track per world (the city uses "Music" above). If a world's track isn't found, "Music" plays.
+	MusicJungle = {
+		id = "",
+		music = true,
+		search = { "jungle adventure", "jungle drums", "tribal drums", "jungle" },
+		min = 45,
+		max = 600,
+		volume = 0.45,
+	},
+	MusicVolcano = {
+		id = "",
+		music = true,
+		search = { "volcano", "dark action", "boss battle", "intense drums" },
+		min = 45,
+		max = 600,
+		volume = 0.45,
+	},
+	MusicSnow = {
+		id = "",
+		music = true,
+		search = { "winter adventure", "snow", "ice level", "winter" },
+		min = 45,
+		max = 600,
+		volume = 0.45,
+	},
 	-- Fanfare when you get home
 	Win = { id = "", search = { "victory fanfare", "level complete", "fanfare", "victory" }, max = 10, volume = 0.8 },
 
@@ -109,6 +134,8 @@ Config.AUDIO = {
 	Checkpoint = { id = "", search = { "checkpoint", "success chime", "chime" }, max = 4, volume = 0.7 },
 	Countdown = { id = "", search = { "countdown beep", "beep", "timer beep" }, max = 2, volume = 0.5 },
 	Death = { id = "", search = { "game over", "fail sound", "lose" }, max = 5, volume = 0.7 },
+	Geyser = { id = "", search = { "fire burst", "flame burst", "lava burst", "steam burst" }, max = 4, volume = 0.6 },
+	Icicle = { id = "", search = { "ice crack", "ice break", "glass shatter" }, max = 3, volume = 0.6 },
 }
 
 -- The order the server looks sounds up in (most important first)
@@ -130,10 +157,19 @@ Config.AUDIO_ORDER = {
 	"Countdown",
 	"Crumble",
 	"Heartbeat",
+	"MusicJungle",
+	"MusicVolcano",
+	"MusicSnow",
+	"Geyser",
+	"Icicle",
 }
 
--- Save best times between sessions (needs a published game with Studio API access turned on)
+-- Save unlocked levels and best times between sessions
+-- (needs a published game with Studio API access turned on)
 Config.USE_DATASTORE = true
-Config.DATASTORE_NAME = "KaijuDashBestTimes_v1"
+Config.DATASTORE_NAME = "KaijuDashProgress_v1"
+
+-- Testing helper: set to true to open every level without beating the ones before it
+Config.UNLOCK_ALL_LEVELS = false
 
 return Config

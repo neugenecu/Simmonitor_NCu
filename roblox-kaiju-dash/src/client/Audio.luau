@@ -12,6 +12,7 @@
 --   * a heartbeat loop when the kaiju is very close
 --   * music muffles when you die and ducks under the victory fanfare
 --   * a music on/off switch
+--   * one music track per level (falls back to the main "Music" track if a level's is missing)
 
 local ContentProvider = game:GetService("ContentProvider")
 local Debris = game:GetService("Debris")
@@ -57,6 +58,8 @@ function Audio.new()
 	self.musicEq.Parent = self.musicGroup
 
 	self.music = nil :: Sound?
+	self.musicName = nil :: string? -- which template the music loop was made from
+	self.track = "Music" -- the track the current level wants
 	self.heartbeat = nil :: Sound?
 	self.musicOn = true
 	self.intensity = 0
@@ -118,17 +121,9 @@ function Audio:_setId(name: string, soundId: string)
 		end)
 	end)
 
-	if name == "Music" then
-		if self.music then
-			self.music:Destroy()
-		end
-		local music = template:Clone()
-		music.Name = "KaijuDash_MusicLoop"
-		music.Looped = true
-		music.Parent = SoundService
-		self.music = music
-		if self.musicOn then
-			music:Play()
+	if entry.music then
+		if name == self.track or name == "Music" or name == self.musicName then
+			self:_startMusic(true)
 		end
 	elseif name == "Heartbeat" then
 		if self.heartbeat then
@@ -142,6 +137,43 @@ function Audio:_setId(name: string, soundId: string)
 		self.heartbeat = beat
 		beat:Play()
 	end
+end
+
+-- (Re)starts the music loop with the current level's track, or "Music" if it has no id yet.
+function Audio:_startMusic(force: boolean?)
+	local name = if self.templates[self.track] then self.track else "Music"
+	local template = self.templates[name]
+	if not template or (not force and name == self.musicName and self.music) then
+		return
+	end
+	if self.music then
+		if self.musicName == name and self.music.SoundId == template.SoundId then
+			return
+		end
+		self.music:Destroy()
+		self.music = nil
+	end
+	local music = template:Clone()
+	music.Name = "KaijuDash_MusicLoop"
+	music.Looped = true
+	music.Parent = SoundService
+	self.music = music
+	self.musicName = name
+	if self.musicOn then
+		music:Play()
+	end
+end
+
+-- Switches the background music, e.g. setTrack("MusicJungle") when entering the jungle.
+function Audio:setTrack(name: string)
+	if not Config.AUDIO[name] then
+		name = "Music"
+	end
+	if self.track == name and self.music then
+		return
+	end
+	self.track = name
+	self:_startMusic()
 end
 
 function Audio:has(name: string): boolean
@@ -231,7 +263,7 @@ function Audio:update(dt: number)
 	self.duck += (self.duckTarget - self.duck) * (1 - math.exp(-dt * 3))
 
 	local music = self.music
-	local template = self.templates.Music
+	local template = self.musicName and self.templates[self.musicName]
 	if music and template then
 		music.PlaybackSpeed = 1 + 0.08 * self.intensity
 		music.Volume = template.Volume * (0.75 + 0.35 * self.intensity) * self.duck

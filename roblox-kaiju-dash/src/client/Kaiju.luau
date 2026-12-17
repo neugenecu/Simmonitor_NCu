@@ -93,6 +93,12 @@ function Kaiju.new(parent: Instance, callbacks: Callbacks)
 	self.headPart = nil :: BasePart?
 	self.fireballs = {} :: { { part: BasePart, vel: Vector3, life: number } }
 	self.parent = parent
+	self.roles = {} :: { [BasePart]: string } -- which theme color each part takes
+	self.plateIdle = PLATE_IDLE
+	self.plateGlow = PLATE_GLOW
+	self.fireColor = FIRE
+	self.speedScale = 1 -- per-level multipliers (see Levels)
+	self.fireScale = 1
 
 	self.x = -100
 	self.speed = Config.KAIJU_BASE_SPEED
@@ -131,6 +137,15 @@ function Kaiju:_add(
 ): BasePart
 	local part = newPiece(self.model, shape, size * S, color, material)
 	part.Name = bone
+	if color == SKIN then
+		self.roles[part] = "skin"
+	elseif color == SKIN_DARK then
+		self.roles[part] = "dark"
+	elseif color == BELLY then
+		self.roles[part] = "belly"
+	elseif color == EYE then
+		self.roles[part] = "eye"
+	end
 	table.insert(self.pieces, { part = part, bone = bone, offset = CFrame.new(pos * S) * (rot or CFrame.identity) })
 	table.insert(self.partList, part)
 	return part
@@ -271,8 +286,25 @@ function Kaiju:_pose()
 	self.mouthPosition = (head * CFrame.new(13 * S, -0.6 * S, 0)).Position
 end
 
+-- Recolors the monster for a level. `def` is a level from Levels.list.
+function Kaiju:setTheme(def)
+	local colors = def.kaiju
+	for part, role in self.roles do
+		local color = colors[role]
+		if color then
+			part.Color = color
+		end
+	end
+	self.plateIdle = colors.plate or PLATE_IDLE
+	self.plateGlow = colors.glow or PLATE_GLOW
+	self.fireColor = colors.fire or FIRE
+	self.speedScale = def.kaijuSpeed or 1
+	self.fireScale = def.fireRate or 1
+	self:_setGlow(0)
+end
+
 function Kaiju:_setGlow(amount: number)
-	local color = PLATE_IDLE:Lerp(PLATE_GLOW, amount)
+	local color = self.plateIdle:Lerp(self.plateGlow, amount)
 	local material = amount > 0.05 and Enum.Material.Neon or Enum.Material.SmoothPlastic
 	for _, plate in self.plates do
 		plate.Color = color
@@ -292,7 +324,7 @@ function Kaiju:reset(mouthX: number)
 	self.state = "Sleep"
 	self.stateTime = 0
 	self.chaseTime = 0
-	self.speed = Config.KAIJU_BASE_SPEED
+	self.speed = Config.KAIJU_BASE_SPEED * self.speedScale
 	self.walkBlend = 0
 	self.lean = -0.22
 	self.headPitch = 0.12
@@ -355,21 +387,28 @@ function Kaiju:_spitFireball(target: Target)
 	local aim = Vector3.new(target.x + lead, target.y, Config.LANE_Z)
 	local dir = (aim - from).Unit
 
-	local ball = newPiece(self.parent, "ball", Vector3.new(3.4, 3.4, 3.4), FIRE, Enum.Material.Neon)
+	local fireColor = self.fireColor
+	local ball = newPiece(self.parent, "ball", Vector3.new(3.4, 3.4, 3.4), fireColor, Enum.Material.Neon)
 	ball.Name = "Fireball"
 	ball.CastShadow = false
 	ball.Position = from
-	local core = newPiece(ball, "ball", Vector3.new(1.8, 1.8, 1.8), Color3.fromRGB(255, 240, 160), Enum.Material.Neon)
+	local core = newPiece(
+		ball,
+		"ball",
+		Vector3.new(1.8, 1.8, 1.8),
+		fireColor:Lerp(Color3.new(1, 1, 1), 0.65),
+		Enum.Material.Neon
+	)
 	core.Position = from
 	core.Name = "Core"
 	local fire = Instance.new("Fire")
 	fire.Size = 7
 	fire.Heat = 2
-	fire.Color = FIRE
-	fire.SecondaryColor = Color3.fromRGB(255, 230, 120)
+	fire.Color = fireColor
+	fire.SecondaryColor = fireColor:Lerp(Color3.new(1, 1, 1), 0.6)
 	fire.Parent = ball
 	local light = Instance.new("PointLight")
-	light.Color = FIRE
+	light.Color = fireColor
 	light.Range = 16
 	light.Brightness = 3
 	light.Parent = ball
@@ -428,6 +467,7 @@ function Kaiju:update(dt: number, target: Target)
 		self.chaseTime += dt
 		local gap = target.x - self.mouthPosition.X
 		local wanted = math.min(Config.KAIJU_MAX_SPEED, Config.KAIJU_BASE_SPEED + Config.KAIJU_ACCEL * self.chaseTime)
+			* self.speedScale
 		if gap > Config.KAIJU_CATCHUP_GAP then
 			wanted = Config.KAIJU_CATCHUP_SPEED
 		end
@@ -452,8 +492,10 @@ function Kaiju:update(dt: number, target: Target)
 			self.fireTimer -= dt
 			if self.fireTimer <= 0 and target.alive and gap > 12 and gap < 110 then
 				self.windup = 0.001
-				self.fireTimer = Config.FIREBALL_MIN_INTERVAL
+				self.fireTimer = (
+					Config.FIREBALL_MIN_INTERVAL
 					+ math.random() * (Config.FIREBALL_MAX_INTERVAL - Config.FIREBALL_MIN_INTERVAL)
+				) * self.fireScale
 			end
 		end
 

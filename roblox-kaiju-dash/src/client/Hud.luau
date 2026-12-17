@@ -1,6 +1,7 @@
 -- Hud
--- All on-screen UI, built in code: timer, coins, a progress bar showing you, the kaiju and home,
--- a danger meter with a red screen edge, pop-up banners and the "You made it home!" screen.
+-- All on-screen UI, built in code: timer, coins, level name, a progress bar showing you, the kaiju
+-- and the goal, a danger meter with a red screen edge, pop-up banners, the level-complete screen and
+-- the level select menu.
 
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
@@ -54,7 +55,43 @@ export type WinInfo = {
 	newBest: boolean,
 	coins: number,
 	deaths: number,
+	goalName: string?,
+	goalIcon: string?,
+	isLast: boolean?,
+	unlockedNext: boolean?,
 }
+
+export type WinButton = { text: string, color: Color3?, callback: () -> () }
+
+export type LevelEntry = {
+	name: string,
+	emoji: string,
+	unlocked: boolean,
+	best: number?,
+	current: boolean,
+}
+
+local function button(props: { [string]: any }, parent: Instance): TextButton
+	local b = create("TextButton", {
+		BackgroundColor3 = Color3.fromRGB(90, 200, 100),
+		Font = FONT,
+		TextColor3 = WHITE,
+		TextScaled = true,
+		AutoButtonColor = true,
+	}, parent)
+	for key, value in props do
+		b[key] = value
+	end
+	corner(b, 12)
+	stroke(b, 3)
+	create("UIPadding", {
+		PaddingTop = UDim.new(0, 8),
+		PaddingBottom = UDim.new(0, 8),
+		PaddingLeft = UDim.new(0, 10),
+		PaddingRight = UDim.new(0, 10),
+	}, b)
+	return b
+end
 
 function Hud.formatTime(seconds: number): string
 	local minutes = math.floor(seconds / 60)
@@ -155,7 +192,7 @@ function Hud.new(player: Player)
 		Position = UDim2.fromScale(0, 0.2),
 		ZIndex = 3,
 	}, bar)
-	label({
+	self.goalMarker = label({
 		Text = "🏠",
 		AnchorPoint = Vector2.new(0, 0.5),
 		Position = UDim2.new(1, 4, 0.5, 0),
@@ -179,6 +216,15 @@ function Hud.new(player: Player)
 		TextColor3 = Color3.fromRGB(255, 220, 80),
 	}, coinBox)
 
+	-- Top left, under the coins: which level is this?
+	self.levelLabel = label({
+		Name = "LevelName",
+		Position = UDim2.new(0, 16, 0, 102),
+		Size = UDim2.fromOffset(300, 24),
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Text = "",
+	}, gui)
+
 	-- Bottom centre: how close is the kaiju?
 	self.dangerLabel = label({
 		Name = "DangerText",
@@ -199,7 +245,7 @@ function Hud.new(player: Player)
 		TextXAlignment = Enum.TextXAlignment.Left,
 		TextTransparency = 0.15,
 		Text = isTouch and "Stick: run   •   Button: jump"
-			or "A / D or ← / →: run   •   Space: jump (hold = higher)",
+			or "A / D or ← / →: run   •   Space: jump (hold = higher)   •   L: levels",
 	}, gui)
 
 	-- Top right: power-up and announcements
@@ -239,6 +285,33 @@ function Hud.new(player: Player)
 		end
 	end)
 
+	-- Bottom right, above music: level select
+	self.levelsButton = create("TextButton", {
+		Name = "LevelsButton",
+		AnchorPoint = Vector2.new(1, 1),
+		Position = UDim2.new(1, -16, 1, -60),
+		Size = UDim2.fromOffset(150, 36),
+		BackgroundColor3 = Color3.fromRGB(30, 30, 45),
+		BackgroundTransparency = 0.35,
+		Font = FONT,
+		Text = "🗺️ Levels",
+		TextColor3 = WHITE,
+		TextScaled = true,
+	}, gui)
+	corner(self.levelsButton, 10)
+	create("UIPadding", {
+		PaddingTop = UDim.new(0, 6),
+		PaddingBottom = UDim.new(0, 6),
+		PaddingLeft = UDim.new(0, 8),
+		PaddingRight = UDim.new(0, 8),
+	}, self.levelsButton)
+	self.onLevelsButton = nil :: (() -> ())?
+	self.levelsButton.Activated:Connect(function()
+		if self.onLevelsButton then
+			self.onLevelsButton()
+		end
+	end)
+
 	self.announceLabel = label({
 		Name = "Announce",
 		AnchorPoint = Vector2.new(1, 0),
@@ -274,20 +347,21 @@ function Hud.new(player: Player)
 	self.subStroke.Transparency = 1
 	self.bannerToken = 0
 
-	-- Win screen
+	-- Level complete screen
 	local win = create("Frame", {
 		Name = "WinScreen",
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.55),
-		Size = UDim2.fromOffset(420, 330),
+		Size = UDim2.fromOffset(460, 370),
 		BackgroundColor3 = Color3.fromRGB(40, 36, 70),
 		BackgroundTransparency = 0.1,
 		Visible = false,
+		ZIndex = 5,
 	}, gui)
 	corner(win, 20)
 	stroke(win, 4, Color3.fromRGB(255, 210, 80))
 	create("UIScale", { Name = "Scale", Scale = 1 }, win)
-	label({
+	self.winTitle = label({
 		Text = "🏠 YOU MADE IT HOME! 🏠",
 		Position = UDim2.fromOffset(20, 18),
 		Size = UDim2.new(1, -40, 0, 44),
@@ -295,50 +369,113 @@ function Hud.new(player: Player)
 	}, win)
 	self.winTime = label({
 		Text = "",
-		Position = UDim2.fromOffset(20, 76),
-		Size = UDim2.new(1, -40, 0, 40),
+		Position = UDim2.fromOffset(20, 72),
+		Size = UDim2.new(1, -40, 0, 38),
 	}, win)
 	self.winBest = label({
 		Text = "",
-		Position = UDim2.fromOffset(20, 122),
-		Size = UDim2.new(1, -40, 0, 28),
+		Position = UDim2.fromOffset(20, 114),
+		Size = UDim2.new(1, -40, 0, 26),
 		TextColor3 = Color3.fromRGB(150, 230, 255),
 	}, win)
 	self.winStats = label({
 		Text = "",
-		Position = UDim2.fromOffset(20, 160),
-		Size = UDim2.new(1, -40, 0, 26),
+		Position = UDim2.fromOffset(20, 146),
+		Size = UDim2.new(1, -40, 0, 24),
 		TextColor3 = Color3.fromRGB(230, 230, 230),
 	}, win)
-	self.playAgain = create("TextButton", {
-		Name = "PlayAgain",
-		AnchorPoint = Vector2.new(0.5, 1),
-		Position = UDim2.new(0.5, 0, 1, -24),
-		Size = UDim2.fromOffset(240, 64),
-		BackgroundColor3 = Color3.fromRGB(90, 200, 100),
-		Font = FONT,
-		Text = "RUN AGAIN!",
-		TextColor3 = WHITE,
-		TextScaled = true,
-		AutoButtonColor = true,
+	self.winNote = label({
+		Text = "",
+		Position = UDim2.fromOffset(20, 176),
+		Size = UDim2.new(1, -40, 0, 24),
+		TextColor3 = Color3.fromRGB(140, 255, 150),
 	}, win)
-	corner(self.playAgain, 14)
-	stroke(self.playAgain, 3)
-	create("UIPadding", {
-		PaddingTop = UDim.new(0, 10),
-		PaddingBottom = UDim.new(0, 10),
-		PaddingLeft = UDim.new(0, 10),
-		PaddingRight = UDim.new(0, 10),
-	}, self.playAgain)
+	self.winPrimary = button({
+		Name = "Primary",
+		AnchorPoint = Vector2.new(0.5, 1),
+		Position = UDim2.new(0.5, 0, 1, -84),
+		Size = UDim2.fromOffset(280, 62),
+		Text = "NEXT LEVEL ▶",
+	}, win)
+	self.winSecondary = {
+		button({
+			Name = "Secondary1",
+			AnchorPoint = Vector2.new(1, 1),
+			Position = UDim2.new(0.5, -8, 1, -20),
+			Size = UDim2.fromOffset(170, 48),
+			BackgroundColor3 = Color3.fromRGB(80, 120, 210),
+		}, win),
+		button({
+			Name = "Secondary2",
+			AnchorPoint = Vector2.new(0, 1),
+			Position = UDim2.new(0.5, 8, 1, -20),
+			Size = UDim2.fromOffset(170, 48),
+			BackgroundColor3 = Color3.fromRGB(80, 120, 210),
+		}, win),
+	}
 	self.winFrame = win
-	self.onPlayAgain = nil :: (() -> ())?
-	self.playAgain.Activated:Connect(function()
-		if self.onPlayAgain then
-			local callback = self.onPlayAgain
-			self.onPlayAgain = nil
-			callback()
+	self.winCallbacks = {} :: { [TextButton]: () -> () }
+	for _, b in { self.winPrimary, self.winSecondary[1], self.winSecondary[2] } do
+		b.Activated:Connect(function()
+			local callback = self.winCallbacks[b]
+			if callback then
+				table.clear(self.winCallbacks) -- one press only
+				callback()
+			end
+		end)
+	end
+
+	-- Level select menu
+	local menu = create("Frame", {
+		Name = "LevelSelect",
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.53),
+		Size = UDim2.fromOffset(480, 420),
+		BackgroundColor3 = Color3.fromRGB(32, 30, 58),
+		BackgroundTransparency = 0.05,
+		Visible = false,
+		ZIndex = 10,
+	}, gui)
+	corner(menu, 20)
+	stroke(menu, 4, Color3.fromRGB(120, 200, 255))
+	create("UIScale", { Name = "Scale", Scale = 1 }, menu)
+	label({
+		Text = "🗺️ CHOOSE A LEVEL",
+		Position = UDim2.fromOffset(20, 14),
+		Size = UDim2.new(1, -90, 0, 40),
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextColor3 = Color3.fromRGB(150, 220, 255),
+	}, menu)
+	local close = button({
+		Name = "Close",
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -14, 0, 14),
+		Size = UDim2.fromOffset(44, 40),
+		BackgroundColor3 = Color3.fromRGB(200, 70, 70),
+		Text = "✕",
+	}, menu)
+	self.onLevelSelectClosed = nil :: (() -> ())?
+	close.Activated:Connect(function()
+		self:hideLevelSelect()
+		if self.onLevelSelectClosed then
+			self.onLevelSelectClosed()
 		end
 	end)
+	self.levelList = create("ScrollingFrame", {
+		Name = "List",
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Position = UDim2.fromOffset(20, 66),
+		Size = UDim2.new(1, -40, 1, -86),
+		CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollBarThickness = 6,
+	}, menu)
+	create("UIListLayout", {
+		Padding = UDim.new(0, 10),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	}, self.levelList)
+	self.levelMenu = menu
 
 	return self
 end
@@ -410,7 +547,8 @@ end
 
 -- Shows 3, 2, 1, RUN! over `seconds`.
 -- onTick(i) is called as each number appears (used for the countdown beeps).
-function Hud:countdown(seconds: number, onTick: ((number) -> ())?)
+-- firstSub = text under the first number (defaults to "Get a head start!").
+function Hud:countdown(seconds: number, onTick: ((number) -> ())?, firstSub: string?)
 	self.countdownToken = (self.countdownToken or 0) + 1
 	local token = self.countdownToken
 	local steps = math.max(1, math.floor(seconds))
@@ -427,7 +565,7 @@ function Hud:countdown(seconds: number, onTick: ((number) -> ())?)
 				tostring(i),
 				Color3.fromRGB(255, 230, 120),
 				step * 0.8,
-				i == steps and "Get a head start!" or nil
+				i == steps and (firstSub or "Get a head start!") or nil
 			)
 		end)
 	end
@@ -437,6 +575,11 @@ function Hud:flash(color: Color3, strength: number?)
 	self.flashFrame.BackgroundColor3 = color
 	self.flashFrame.BackgroundTransparency = 1 - (strength or 0.5)
 	TweenService:Create(self.flashFrame, TweenInfo.new(0.5), { BackgroundTransparency = 1 }):Play()
+end
+
+function Hud:setLevel(index: number, name: string, emoji: string, goalIcon: string)
+	self.levelLabel.Text = string.format("%s Level %d: %s", emoji, index, name)
+	self.goalMarker.Text = goalIcon
 end
 
 function Hud:setMusicButton(on: boolean)
@@ -457,7 +600,14 @@ function Hud:announce(text: string)
 	):Play()
 end
 
-function Hud:showWin(info: WinInfo, onPlayAgain: () -> ())
+-- primary = the big button; secondary = up to two small buttons underneath.
+function Hud:showWin(info: WinInfo, primary: WinButton, secondary: { WinButton })
+	local icon = info.goalIcon or "🏠"
+	if info.goalName then
+		self.winTitle.Text = string.format("%s YOU REACHED %s! %s", icon, info.goalName:upper(), icon)
+	else
+		self.winTitle.Text = "🏠 YOU MADE IT HOME! 🏠"
+	end
 	self.winTime.Text = "Time: " .. Hud.formatTime(info.time)
 	if info.newBest then
 		self.winBest.Text = "⭐ NEW BEST TIME! ⭐"
@@ -465,7 +615,28 @@ function Hud:showWin(info: WinInfo, onPlayAgain: () -> ())
 		self.winBest.Text = "Best: " .. (info.best and Hud.formatTime(info.best) or "--")
 	end
 	self.winStats.Text = string.format("🪙 %d coins   •   💀 %d tries", info.coins, info.deaths)
-	self.onPlayAgain = onPlayAgain
+	if info.isLast then
+		self.winNote.Text = "🏆 You escaped the kaiju in every world! 🏆"
+	elseif info.unlockedNext then
+		self.winNote.Text = "🔓 Next level unlocked!"
+	else
+		self.winNote.Text = ""
+	end
+
+	table.clear(self.winCallbacks)
+	self.winPrimary.Text = primary.text
+	self.winPrimary.BackgroundColor3 = primary.color or Color3.fromRGB(90, 200, 100)
+	self.winCallbacks[self.winPrimary] = primary.callback
+	for i, b in self.winSecondary do
+		local entry = secondary[i]
+		b.Visible = entry ~= nil
+		if entry then
+			b.Text = entry.text
+			b.BackgroundColor3 = entry.color or Color3.fromRGB(80, 120, 210)
+			self.winCallbacks[b] = entry.callback
+		end
+	end
+
 	self.winFrame.Visible = true
 	local scale = self.winFrame:FindFirstChild("Scale") :: UIScale
 	scale.Scale = 0.3
@@ -475,7 +646,62 @@ end
 
 function Hud:hideWin()
 	self.winFrame.Visible = false
-	self.onPlayAgain = nil
+	table.clear(self.winCallbacks)
+end
+
+function Hud:isLevelSelectOpen(): boolean
+	return self.levelMenu.Visible
+end
+
+-- Shows the level menu. onPick(index) is called when an unlocked level is clicked.
+function Hud:showLevelSelect(entries: { LevelEntry }, onPick: (number) -> ())
+	for _, child in self.levelList:GetChildren() do
+		if child:IsA("GuiObject") then
+			child:Destroy()
+		end
+	end
+	for index, entry in entries do
+		local text
+		if entry.unlocked then
+			text = string.format(
+				"%s  %d. %s%s\nBest: %s",
+				entry.emoji,
+				index,
+				entry.name,
+				entry.current and "  (playing)" or "",
+				entry.best and Hud.formatTime(entry.best) or "--"
+			)
+		else
+			text = string.format("🔒  %d. %s\nBeat level %d to unlock", index, entry.name, index - 1)
+		end
+		local card = button({
+			Name = "Level" .. index,
+			LayoutOrder = index,
+			Size = UDim2.new(1, -10, 0, 72),
+			Text = text,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			BackgroundColor3 = if not entry.unlocked
+				then Color3.fromRGB(70, 70, 80)
+				elseif entry.current then Color3.fromRGB(70, 160, 220)
+				else Color3.fromRGB(90, 190, 110),
+			AutoButtonColor = entry.unlocked,
+		}, self.levelList)
+		if entry.unlocked then
+			card.Activated:Connect(function()
+				self:hideLevelSelect()
+				onPick(index)
+			end)
+		end
+	end
+	self.levelMenu.Visible = true
+	local scale = self.levelMenu:FindFirstChild("Scale") :: UIScale
+	scale.Scale = 0.5
+	TweenService:Create(scale, TweenInfo.new(0.3, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 })
+		:Play()
+end
+
+function Hud:hideLevelSelect()
+	self.levelMenu.Visible = false
 end
 
 return Hud
